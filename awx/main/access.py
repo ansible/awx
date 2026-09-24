@@ -704,9 +704,7 @@ class UserAccess(BaseAccess):
                 # in these cases only superusers can modify orphan users
                 return False
             target_perms = set(
-                RoleEvaluation.objects.filter(role_id__in=RoleEvaluation.actor_role_ids(obj))
-                .values_list('object_id', 'content_type_id', 'codename')
-                .distinct()
+                RoleEvaluation.objects.filter(role_id__in=RoleEvaluation.actor_role_ids(obj)).values_list('object_id', 'content_type_id', 'codename').distinct()
             )
             user_perms = set(
                 RoleEvaluation.objects.filter(role_id__in=RoleEvaluation.actor_role_ids(self.user))

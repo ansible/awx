@@ -488,7 +488,7 @@ def make_the_data():
                             created_by=next(creator_gen),
                             modified_by=next(modifier_gen),
                             playbook="debug.yml",
-                            **extra_kwargs
+                            **extra_kwargs,
                         ),
                     )
                     job_template.credentials.add(next(credential_gen))
