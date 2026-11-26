@@ -16,7 +16,7 @@ from awx.main.models import (
     Project,
     UnifiedJob,
 )
-from awx.main.scheduler.task_manager import TaskManager
+from awx.main.scheduler.task_manager import DependencyManager
 
 
 @pytest.mark.django_db
@@ -77,7 +77,8 @@ class TestConstructedInventoryCascadingSync:
             organization=org,
             kind='constructed',
         )
-        inv_c.input_inventories.add(inv_s1, inv_s2)
+        inv_c.input_inventories.add(inv_s1)
+        inv_c.input_inventories.add(inv_s2)
 
         # Create auto-created source for constructed inventory
         inv_c_source = InventorySource.objects.create(
@@ -95,7 +96,7 @@ class TestConstructedInventoryCascadingSync:
         )
 
         # Create task manager and test dependency generation
-        tm = TaskManager()
+        tm = DependencyManager()
 
         # Mock the should_update_again method to return True (needs update)
         with mock.patch.object(tm, 'should_update_again', return_value=True):
@@ -161,7 +162,7 @@ class TestConstructedInventoryCascadingSync:
         )
 
         # Test dependency generation
-        tm = TaskManager()
+        tm = DependencyManager()
 
         # Mock should_update_again to return False (within cache window)
         with mock.patch.object(tm, 'should_update_again', return_value=False):
@@ -206,7 +207,8 @@ class TestConstructedInventoryCascadingSync:
 
         # Constructed inventory
         inv_c = Inventory.objects.create(name='InvC', organization=org, kind='constructed')
-        inv_c.input_inventories.add(inv_s1, inv_s2)
+        inv_c.input_inventories.add(inv_s1)
+        inv_c.input_inventories.add(inv_s2)
 
         inv_c_source = InventorySource.objects.create(
             name='InvC-auto',
@@ -220,7 +222,7 @@ class TestConstructedInventoryCascadingSync:
             source='constructed',
         )
 
-        tm = TaskManager()
+        tm = DependencyManager()
         with mock.patch.object(tm, 'should_update_again', return_value=True):
             dependencies = tm.gen_dep_for_inventory_update(inv_update)
 
@@ -250,7 +252,7 @@ class TestConstructedInventoryCascadingSync:
             source='constructed',
         )
 
-        tm = TaskManager()
+        tm = DependencyManager()
         dependencies = tm.gen_dep_for_inventory_update(inv_update)
 
         # Should return empty list (no dependencies)
@@ -282,7 +284,7 @@ class TestConstructedInventoryCascadingSync:
             source='constructed',
         )
 
-        tm = TaskManager()
+        tm = DependencyManager()
         dependencies = tm.gen_dep_for_inventory_update(inv_update)
 
         # Should return empty list (no sources to sync)
@@ -317,7 +319,7 @@ class TestConstructedInventoryCascadingSync:
             source='scm',
         )
 
-        tm = TaskManager()
+        tm = DependencyManager()
 
         # Mock get_or_create_project_update to return a project update
         mock_project_update = [mock.Mock(spec=UnifiedJob)]
@@ -357,7 +359,7 @@ class TestConstructedInventoryCascadingSync:
             source='scm',
         )
 
-        tm = TaskManager()
+        tm = DependencyManager()
 
         # Mock get_or_create_project_update
         mock_project_update = [mock.Mock(spec=UnifiedJob)]
