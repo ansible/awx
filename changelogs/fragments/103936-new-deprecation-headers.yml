@@ -1,0 +1,9 @@
+---
+title: Rolling out new Deprecation Headers
+type:
+  - added
+breaking: false
+summary: >-
+  Added new deprecation headers for deprecated resources alongside legacy deprecation headers.
+  Now, customers will start to see two headers (X-API-Deprecated, X-API-Deprecated-Detail)when hitting and inspecting deprecated resources.
+  This removes ambiguity across AAP services, consolidating the consistency for all related services.
