@@ -719,21 +719,24 @@ def test_normal_user_can_create_inventory_update_schedule(options, post, invento
 
 
 @pytest.mark.django_db
-def test_patch_invalid_byxxx_rejected_during_edt(post, patch, admin_user, project, inventory):
-    """PATCH with the problematic rrule during EDT is rejected by validation.
-    The fast-forward shifts the hour out of BYHOUR alignment, causing
-    ValueError which validate_rrule catches and returns as a 400.
+def test_patch_invalid_rrule_rejected(post, patch, admin_user, project, inventory):
+    """PATCH with an rrule that fails processing is rejected with a 400.
+
+    ``validate_rrule`` calls ``Schedule.rrulestr`` and surfaces any resulting
+    error as a 400 on the ``rrule`` field. This guards that validation path.
+
+    We mock ``Schedule.rrulestr`` to raise ``ValueError`` rather than relying on
+    a real rrule that breaks under DST fast-forward: devel #16407 fixed the DST
+    fast-forward bug, so the previously-used rrule is now accepted (200), which
+    made the natural case stale. The mock reliably exercises the rejection path.
     """
     job_template = JobTemplate.objects.create(name="test-jt", project=project, playbook="helloworld.yml", inventory=inventory)
     url = reverse("api:job_template_schedules_list", kwargs={"pk": job_template.id})
     r = post(url, {"name": "test-schedule", "rrule": RRULE_EXAMPLE}, admin_user, expect=201)
     detail_url = reverse("api:schedule_detail", kwargs={"pk": r.data["id"]})
 
-    # During EDT (Jul 1, 2026), fast-forward lands on hour 10 (0 mod 4),
-    # no overlap with BYHOUR=1,5,9,13,17,21 → ValueError → 400
-    edt_now = datetime.datetime(2026, 7, 1, 14, 0, 0, tzinfo=datetime.timezone.utc)
-    with mock.patch("awx.main.models.schedules.now", return_value=edt_now):
-        r = patch(detail_url, {"rrule": RRULE_INVALID_BYXXX}, admin_user, expect=400)
+    with mock.patch.object(Schedule, "rrulestr", side_effect=ValueError("Invalid rrule byxxx generates an empty set.")):
+        r = patch(detail_url, {"rrule": RRULE_EXAMPLE}, admin_user, expect=400)
         assert "rrule" in r.data
 
 
