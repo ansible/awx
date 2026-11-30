@@ -192,3 +192,31 @@ def test_orphaned_user_allowed(org_admin, rando, organization, org_credential):
     # Cannot edit the user directly without adding to org first
     user_access = UserAccess(org_admin)
     assert not user_access.can_change(rando, {'last_name': 'Witzel'})
+
+
+@pytest.mark.django_db
+def test_filter_visible_roles_matches_role_evaluations(rando, inventory, organization):
+    from ansible_base.rbac.models import RoleEvaluation
+
+    other_org = Organization.objects.create(name='unrelated-org')
+    inventory.read_role.members.add(rando)
+    organization.auditor_role.members.add(rando)
+
+    pairs = set(RoleEvaluation.objects.filter(role__in=rando.has_roles.all()).values_list('object_id', 'content_type_id'))
+    assert pairs  # user must actually have evaluations for this test to be meaningful
+    expected = {r.pk for r in Role.objects.all() if (r.object_id, r.content_type_id) in pairs}
+    assert expected
+
+    visible = Role.filter_visible_roles(rando, Role.objects.all())
+    assert set(visible.values_list('pk', flat=True)) == expected
+    # roles on objects the user has no evaluations for must be excluded
+    assert other_org.admin_role.pk not in expected
+    assert Role.objects.exclude(pk__in=expected).exists()
+
+
+@pytest.mark.django_db
+def test_filter_visible_roles_no_evaluations(rando, inventory):
+    # a user with no role evaluations sees no roles and the query compiles cleanly
+    visible = Role.filter_visible_roles(rando, Role.objects.all())
+    assert list(visible) == []
+    assert visible.count() == 0
