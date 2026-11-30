@@ -98,7 +98,7 @@ class Instance(HasPolicyEditsMixin, BaseModel):
         constraints = [
             models.UniqueConstraint(
                 fields=["ip_address"],
-                condition=~Q(ip_address=""),  # don't apply to constraint to empty entries
+                condition=Q(ip_address__gt=""),  # don't apply to constraint to empty entries
                 name="unique_ip_address_not_empty",
                 violation_error_message=_("Field ip_address must be unique."),
             )
