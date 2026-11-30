@@ -120,6 +120,7 @@ GIT_COMMON_DIR := $(shell git rev-parse --git-common-dir 2>/dev/null || echo .gi
 .PHONY: awx-link clean clean-tmp clean-venv requirements requirements_dev \
 	update_requirements upgrade_requirements update_requirements_dev \
 	docker_update_requirements docker_upgrade_requirements docker_update_requirements_dev \
+	mssql stop-mssql \
 	develop refresh adduser migrate dbchange \
 	receiver test test_unit test_coverage coverage_html \
 	sdist \
@@ -238,6 +239,31 @@ docker_update_requirements_dev:
 	@echo "Running dev requirements updater..."
 	AWX_DOCKER_CMD='make update_requirements_dev' $(MAKE) docker-runner
 	@echo "Dev requirements update complete!"
+
+## Start a local SQL Server 2025 container for the SQL Server tech preview test suite.
+# Reuses the container if it already exists. Test settings: awx.main.tests.mssql_settings
+# Container: awx_mssql, host port: 14433, SA password: $(MSSQL_SA_PASSWORD)
+# Collation matches what AWX expects (case-sensitive, like PostgreSQL).
+MSSQL_SA_PASSWORD ?= YourStrong!Passw0rd
+mssql:
+	@if docker ps -q -f name=^awx_mssql$$ | grep -q .; then \
+		echo "awx_mssql container is already running"; \
+	elif docker ps -aq -f name=^awx_mssql$$ | grep -q .; then \
+		echo "Starting existing awx_mssql container"; \
+		docker start awx_mssql; \
+	else \
+		echo "Creating new awx_mssql container"; \
+		docker run -d --name awx_mssql -p 14433:1433 \
+			-e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD='$(MSSQL_SA_PASSWORD)' \
+			-e MSSQL_COLLATION=Latin1_General_100_CS_AS \
+			mcr.microsoft.com/mssql/server:2025-latest; \
+	fi
+	@echo "Waiting for SQL Server to be healthy..."
+	@timeout 90 bash -c 'until docker exec awx_mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$(MSSQL_SA_PASSWORD)" -C -Q "SELECT 1" -b > /dev/null 2>&1; do sleep 1; done' && echo "SQL Server is ready"
+
+## Stop and remove the local SQL Server container (fresh database on next start).
+stop-mssql:
+	-docker rm -f awx_mssql
 
 ## "Install" awx package in development mode.
 develop:

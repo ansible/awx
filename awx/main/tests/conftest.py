@@ -34,6 +34,22 @@ def pytest_unconfigure(config):
     del sys._called_from_test
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _mssql_read_committed_snapshot(django_db_setup, django_db_blocker):
+    """Enable READ_COMMITTED_SNAPSHOT on the SQL Server test database.
+
+    Gives SQL Server PostgreSQL-like read-committed semantics (readers do not
+    block writers). No-op on sqlite/postgresql. The blocker is lifted because this
+    runs outside any django_db test context.
+    """
+    from django.db import connection
+
+    if connection.vendor == "microsoft":
+        with django_db_blocker.unblock():
+            with connection.cursor() as cursor:
+                cursor.execute(f"ALTER DATABASE [{connection.settings_dict['NAME']}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE")
+
+
 @pytest.fixture
 def mock_access():
     @contextmanager
