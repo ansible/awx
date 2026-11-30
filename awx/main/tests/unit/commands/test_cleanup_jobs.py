@@ -1,76 +1,48 @@
 from unittest import mock
 
-from awx.main.management.commands.cleanup_jobs import _pre_delete_job_host_summaries, JHS_CHUNK_SIZE
+import pytest
+
+from awx.main.management.commands.cleanup_jobs import _pre_delete_job_host_summaries
+from awx.main.models import Host, Inventory, Job, JobHostSummary, Organization
 
 
+@pytest.fixture
+def jobs_with_summaries(db):
+    org = Organization.objects.create(name='org')
+    inv = Inventory.objects.create(name='inv', organization=org)
+    host = Host.objects.create(name='h1', inventory=inv)
+    jobs = [Job.objects.create(name=f'job{i}') for i in range(5)]
+    for job in jobs:
+        JobHostSummary.objects.create(job=job, host=host, host_name=host.name)
+    return jobs
+
+
+@pytest.mark.django_db
 class TestPreDeleteJobHostSummaries:
-    def test_empty_list_is_noop(self):
-        with mock.patch('awx.main.management.commands.cleanup_jobs.connection') as mock_conn:
-            _pre_delete_job_host_summaries([])
-            mock_conn.cursor.assert_not_called()
+    def test_empty_list_is_noop(self, jobs_with_summaries):
+        _pre_delete_job_host_summaries([])
+        assert JobHostSummary.objects.count() == len(jobs_with_summaries)
 
-    def test_single_chunk(self):
-        job_pks = [1, 2, 3]
-        with mock.patch('awx.main.management.commands.cleanup_jobs.connection') as mock_conn:
-            mock_cursor = mock.MagicMock()
-            mock_conn.cursor.return_value.__enter__ = mock.Mock(return_value=mock_cursor)
-            mock_conn.cursor.return_value.__exit__ = mock.Mock(return_value=False)
+    def test_single_chunk(self, jobs_with_summaries):
+        target, survivors = jobs_with_summaries[:3], jobs_with_summaries[3:]
+        _pre_delete_job_host_summaries([j.pk for j in target])
+        assert not JobHostSummary.objects.filter(job__in=target).exists()
+        assert JobHostSummary.objects.filter(job__in=survivors).count() == len(survivors)
 
-            _pre_delete_job_host_summaries(job_pks)
-
-            assert mock_cursor.execute.call_count == 1
-            delete_call = mock_cursor.execute.call_args_list[0]
-            assert 'DELETE FROM main_jobhostsummary' in delete_call[0][0]
-            assert 'ANY(%s)' in delete_call[0][0]
-            assert delete_call[0][1] == [[1, 2, 3]]
-
-    def test_multiple_chunks(self):
-        job_pks = list(range(1, JHS_CHUNK_SIZE + 500))
-        with mock.patch('awx.main.management.commands.cleanup_jobs.connection') as mock_conn:
-            mock_cursor = mock.MagicMock()
-            mock_conn.cursor.return_value.__enter__ = mock.Mock(return_value=mock_cursor)
-            mock_conn.cursor.return_value.__exit__ = mock.Mock(return_value=False)
-
-            _pre_delete_job_host_summaries(job_pks)
-
-            # 2 chunks x 1 DELETE each = 2 execute calls
-            assert mock_cursor.execute.call_count == 2
-
-            # First chunk should have JHS_CHUNK_SIZE items
-            first_delete = mock_cursor.execute.call_args_list[0]
-            assert len(first_delete[0][1][0]) == JHS_CHUNK_SIZE
-
-            # Second chunk should have the remainder
-            second_delete = mock_cursor.execute.call_args_list[1]
-            assert len(second_delete[0][1][0]) == 499
-
-    def test_sql_is_fully_static(self):
-        """SQL strings contain no interpolated values — only ANY(%s) placeholders."""
-        job_pks = [100, 200]
-        with mock.patch('awx.main.management.commands.cleanup_jobs.connection') as mock_conn:
-            mock_cursor = mock.MagicMock()
-            mock_conn.cursor.return_value.__enter__ = mock.Mock(return_value=mock_cursor)
-            mock_conn.cursor.return_value.__exit__ = mock.Mock(return_value=False)
-
-            _pre_delete_job_host_summaries(job_pks)
-
-            for call in mock_cursor.execute.call_args_list:
-                sql = call[0][0]
-                assert 'ANY(%s)' in sql
-                assert '100' not in sql
-                assert '200' not in sql
-
-    def test_logger_called_per_chunk(self):
-        job_pks = [1, 2, 3]
+    def test_multiple_chunks(self, jobs_with_summaries, monkeypatch):
+        monkeypatch.setattr('awx.main.management.commands.cleanup_jobs.JHS_CHUNK_SIZE', 2)
+        target, survivors = jobs_with_summaries[:3], jobs_with_summaries[3:]
         logger = mock.MagicMock()
-        with mock.patch('awx.main.management.commands.cleanup_jobs.connection') as mock_conn:
-            mock_cursor = mock.MagicMock()
-            mock_conn.cursor.return_value.__enter__ = mock.Mock(return_value=mock_cursor)
-            mock_conn.cursor.return_value.__exit__ = mock.Mock(return_value=False)
+        _pre_delete_job_host_summaries([j.pk for j in target], logger=logger)
+        # 3 PKs with chunk size 2 -> 2 chunks
+        assert logger.debug.call_count == 2
+        assert not JobHostSummary.objects.filter(job__in=target).exists()
+        assert JobHostSummary.objects.filter(job__in=survivors).count() == len(survivors)
 
-            _pre_delete_job_host_summaries(job_pks, logger=logger)
-
-            logger.debug.assert_called_once()
+    def test_logger_called_per_chunk(self, jobs_with_summaries):
+        logger = mock.MagicMock()
+        _pre_delete_job_host_summaries([j.pk for j in jobs_with_summaries[:3]], logger=logger)
+        logger.debug.assert_called_once()
 
 
 class TestDeleteMetaPreDelete:

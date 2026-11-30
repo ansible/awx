@@ -15,7 +15,7 @@ from django.db.models.signals import pre_save, post_save, pre_delete, post_delet
 from django.utils.timezone import now
 
 # AWX
-from awx.main.models import Job, AdHocCommand, ProjectUpdate, InventoryUpdate, SystemJob, WorkflowJob, Notification
+from awx.main.models import Job, JobHostSummary, AdHocCommand, ProjectUpdate, InventoryUpdate, SystemJob, WorkflowJob, Notification
 from awx.main.utils import unified_job_class_to_event_table_name
 
 
@@ -55,24 +55,22 @@ JHS_CHUNK_SIZE = 1000
 def _pre_delete_job_host_summaries(job_pks, logger=None):
     """Pre-delete JobHostSummary rows in batches.
 
-    Deleting via raw SQL in chunks avoids Django's cascade collector
-    materializing all JHS IDs into memory at once, which can exceed
-    PostgreSQL's 1GB alloc limit when many jobs x hosts are involved.
+    Deleting in chunks avoids Django's cascade collector materializing all
+    JHS IDs into memory at once, which can exceed PostgreSQL's 1GB alloc
+    limit when many jobs x hosts are involved. The ORM path avoids
+    vendor-specific array syntax (e.g. PostgreSQL's ANY(%s)) while keeping
+    that allocation guard.
     """
     if not job_pks:
         return
 
-    with connection.cursor() as cursor:
-        for i in range(0, len(job_pks), JHS_CHUNK_SIZE):
-            chunk = list(job_pks[i : i + JHS_CHUNK_SIZE])
+    for i in range(0, len(job_pks), JHS_CHUNK_SIZE):
+        chunk = list(job_pks[i : i + JHS_CHUNK_SIZE])
 
-            cursor.execute(
-                "DELETE FROM main_jobhostsummary WHERE job_id = ANY(%s)",
-                [chunk],
-            )
+        JobHostSummary.objects.filter(job_id__in=chunk).delete()
 
-            if logger:
-                logger.debug("Pre-deleted JobHostSummary chunk %d-%d of %d job PKs", i, i + len(chunk), len(job_pks))
+        if logger:
+            logger.debug("Pre-deleted JobHostSummary chunk %d-%d of %d job PKs", i, i + len(chunk), len(job_pks))
 
 
 class DeleteMeta:
