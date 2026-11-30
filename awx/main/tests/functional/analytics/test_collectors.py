@@ -5,6 +5,7 @@ import re
 import csv
 from io import StringIO
 
+from django.db import connection
 from django.utils.timezone import now
 from datetime import timedelta
 from django.db.backends.sqlite3.base import SQLiteCursorWrapper
@@ -91,6 +92,8 @@ def sqlite_copy(request, mocker):
         return mock_copy
 
     mocker.patch.object(SQLiteCursorWrapper, 'copy', write_stdout, create=True)
+    # _copy_table skips non-PostgreSQL vendors; present as PostgreSQL so the mocked copy is exercised
+    mocker.patch.object(connection.features.connection, 'vendor', 'postgresql')
 
 
 @pytest.mark.django_db
@@ -169,3 +172,21 @@ def test_copy_tables_workflow_job_node_query(sqlite_copy, workflow_job):
                     assert related_nodes == list(getattr(workflow_job.workflow_nodes.all()[i], relationship).all().values_list("id", flat=True)), (
                         f"(right side) workflow_nodes.all()[{i}].{relationship}.all()"
                     )
+
+
+@pytest.mark.django_db
+def test_copy_tables_skipped_on_non_postgresql(caplog):
+    """
+    COPY is PostgreSQL-only: on other vendors table exports are skipped with a warning
+    rather than raising, and non-COPY collectors still gather.
+    """
+    assert connection.vendor != 'postgresql'
+    with tempfile.TemporaryDirectory() as tmpdir:
+        with caplog.at_level('WARNING', logger='awx.main.analytics.collectors'):
+            result = collectors.unified_jobs_table(now() - timedelta(hours=9), tmpdir, until=now() + timedelta(seconds=1))
+        assert os.listdir(tmpdir) == []
+    assert result == []
+    warnings = [r for r in caplog.records if 'unified_jobs' in r.getMessage() and 'requires PostgreSQL' in r.getMessage()]
+    assert len(warnings) == 1
+
+    assert 'organization' in collectors.counts(now() - timedelta(hours=9))
