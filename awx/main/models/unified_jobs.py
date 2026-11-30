@@ -24,6 +24,7 @@ from django.db import models, connection, transaction
 # psycopg
 from psycopg import sql
 from django.db.models.constraints import UniqueConstraint
+from django.db.models.functions import Length
 from django.core.exceptions import NON_FIELD_ERRORS
 from django.utils.translation import gettext_lazy as _
 from django.utils.timezone import now
@@ -1188,7 +1189,7 @@ class UnifiedJob(
                     # detect the length of all stdout for this UnifiedJob, and
                     # if it exceeds settings.STDOUT_MAX_BYTES_DISPLAY bytes,
                     # don't bother actually fetching the data
-                    total = self.get_event_queryset().aggregate(total=models.Sum(models.Func(models.F('stdout'), function='LENGTH')))['total'] or 0
+                    total = self.get_event_queryset().aggregate(total=models.Sum(Length('stdout')))['total'] or 0
                     if total > max_supported:
                         raise StdoutMaxBytesExceeded(total, max_supported)
 
