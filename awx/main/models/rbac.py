@@ -15,6 +15,7 @@ from crum import impersonate
 
 # Django
 from django.db import models, transaction, connection
+from django.db.models import Exists, OuterRef
 from django.db.models.signals import m2m_changed, post_save, post_delete
 from django.dispatch import receiver
 from django.contrib.auth import get_user_model
@@ -464,8 +465,9 @@ class Role(models.Model):
         if settings.ANSIBLE_BASE_ROLE_SYSTEM_ACTIVATED:
             from ansible_base.rbac.models import RoleEvaluation
 
-            q = RoleEvaluation.objects.filter(role__in=user.has_roles.all()).values_list('object_id', 'content_type_id').query
-            return roles_qs.extra(where=[f'(object_id,content_type_id) in ({q})'])
+            # Correlated EXISTS rather than a row-value IN: (a, b) IN (subquery) is invalid T-SQL
+            evaluations = RoleEvaluation.objects.filter(role__in=user.has_roles.all())
+            return roles_qs.filter(Exists(evaluations.filter(object_id=OuterRef('object_id'), content_type_id=OuterRef('content_type_id'))))
 
         return roles_qs.filter(
             id__in=RoleAncestorEntry.objects.filter(
