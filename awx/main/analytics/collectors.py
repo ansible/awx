@@ -1,5 +1,6 @@
 import io
 import json
+import logging
 import os
 import os.path
 import platform
@@ -33,6 +34,8 @@ All functions - when called - will be passed a datetime.datetime object,
 functions - like those that return metadata about playbook runs, may return
 data _since_ the last report date - i.e., new data in the last 24 hours)
 """
+
+logger = logging.getLogger(__name__)
 
 
 def trivial_slicing(key, since, until, last_gather, **kwargs):
@@ -396,6 +399,9 @@ class FileSplitter(io.StringIO):
 
 
 def _copy_table(table, query, path):
+    if connection.vendor != 'postgresql':
+        logger.warning("analytics table export %s skipped: COPY requires PostgreSQL (vendor=%s)", table, connection.vendor)
+        return []
     file_path = os.path.join(path, table + '_table.csv')
     file = FileSplitter(filespec=file_path)
     with connection.cursor() as cursor:
