@@ -253,8 +253,13 @@ docker_update_requirements_dev:
 # run, drop the leftover test_awx_mssql database (or `make stop-mssql`) before retrying.
 ## Start a local SQL Server 2025 container for the SQL Server tech preview test suite.
 # Reuses the container if it already exists. Test settings: awx.main.tests.mssql_settings
-# Container: awx_mssql, host port: 14433, SA password: $(MSSQL_SA_PASSWORD)
+# Container: awx_mssql, host port: 14433 (loopback only), SA password: $(MSSQL_SA_PASSWORD)
 # Collation matches what AWX expects (case-sensitive, like PostgreSQL).
+# Security note: the port is published to 127.0.0.1 only, but on Docker Engine older
+# than 28.0.0 the userland proxy can still expose loopback-published ports to the
+# local L2 network. The default SA password is for local testing only — do not run
+# `make mssql` with the default password on an untrusted network (or use a pre-28
+# workaround such as a firewall rule blocking 14433 from other hosts).
 MSSQL_SA_PASSWORD ?= YourStrong!Passw0rd
 mssql:
 	@if docker ps -q -f name=^awx_mssql$$ | grep -q .; then \
