@@ -264,7 +264,7 @@ mssql:
 		docker start awx_mssql; \
 	else \
 		echo "Creating new awx_mssql container"; \
-		docker run -d --name awx_mssql -p 14433:1433 \
+		docker run -d --name awx_mssql -p 127.0.0.1:14433:1433 \
 			-e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD='$(MSSQL_SA_PASSWORD)' \
 			-e MSSQL_COLLATION=Latin1_General_100_CS_AS \
 			mcr.microsoft.com/mssql/server:2025-latest; \
