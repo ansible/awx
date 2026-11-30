@@ -212,7 +212,7 @@ def test_smart_inventory_hosts_deduped_by_name(get, admin_user, smart_inv_org):
 def test_membership_bulk_create_ignore_conflicts_mixed_batch(smart_inv_source, smart_inv_org):
     smart_inv = Inventory.objects.create(name="smart-inv", kind='smart', organization=smart_inv_org, host_filter='name=hostA')
     host_a, host_b, host_dup = (smart_inv_source.hosts.get(name=n) for n in ('hostA', 'hostB', 'hostDup'))
-    SmartInventoryMembership.objects.create(inventory=smart_inv, host=host_a)
+    existing_pk = SmartInventoryMembership.objects.create(inventory=smart_inv, host=host_a).pk
 
     SmartInventoryMembership.objects.bulk_create(
         [SmartInventoryMembership(inventory=smart_inv, host=h) for h in (host_a, host_b, host_dup)],
@@ -222,3 +222,5 @@ def test_membership_bulk_create_ignore_conflicts_mixed_batch(smart_inv_source, s
     members = SmartInventoryMembership.objects.filter(inventory=smart_inv)
     assert sorted(members.values_list('host__name', flat=True)) == ['hostA', 'hostB', 'hostDup']
     assert members.count() == 3
+    # the pre-existing row survived in place (not deleted and re-inserted)
+    assert members.get(host=host_a).pk == existing_pk
