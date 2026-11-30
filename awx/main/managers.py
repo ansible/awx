@@ -5,8 +5,8 @@ import logging
 import uuid
 from django.db import models
 from django.conf import settings
-from django.db.models import OuterRef, Subquery
-from django.db.models.functions import Lower
+from django.db.models import F, OuterRef, Subquery, Window
+from django.db.models.functions import Lower, RowNumber
 
 from ansible_base.lib.utils.db import advisory_lock
 
@@ -146,8 +146,10 @@ class HostManager(models.Manager.from_queryset(HostLatestSummaryQuerySet)):
                 # injected by the related object mapper.
                 self.core_filters = {}
 
-                qs = qs & q
-                return qs.order_by('name', 'pk').distinct('name')
+                # Dedupe by name (keeping the lowest pk) with a window function instead of
+                # PostgreSQL-only DISTINCT ON, so this works on all supported databases.
+                qs = (qs & q).annotate(row_number=Window(expression=RowNumber(), partition_by=F('name'), order_by=[F('pk')])).filter(row_number=1)
+                return qs.order_by('name', 'pk')
         return qs
 
 
