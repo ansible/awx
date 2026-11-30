@@ -240,6 +240,17 @@ docker_update_requirements_dev:
 	AWX_DOCKER_CMD='make update_requirements_dev' $(MAKE) docker-runner
 	@echo "Dev requirements update complete!"
 
+# Recipe for running the unit/functional suite against SQL Server (copy verbatim):
+#   make mssql
+#   docker run --rm --network host -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+#     -v $(pwd):/awx_devel/:Z --workdir=/awx_devel --entrypoint bash ghcr.io/ansible/awx_devel:devel -c \
+#     "dnf install -y -q unixODBC && pip install -q -r requirements/requirements_mssql.txt && \
+#      pytest --ds awx.main.tests.mssql_settings -p no:cacheprovider <tests>"
+# Notes: run as root (the image venv is not writable by other uids); --entrypoint bash is
+# needed because the image entrypoint's unquoted `exec $@` mangles `bash -c "..."`;
+# --network host reaches the container on localhost:14433; unixODBC is required because
+# pyodbc is imported at load even with the bundled mssql-python driver. After an aborted
+# run, drop the leftover test_awx_mssql database (or `make stop-mssql`) before retrying.
 ## Start a local SQL Server 2025 container for the SQL Server tech preview test suite.
 # Reuses the container if it already exists. Test settings: awx.main.tests.mssql_settings
 # Container: awx_mssql, host port: 14433, SA password: $(MSSQL_SA_PASSWORD)
