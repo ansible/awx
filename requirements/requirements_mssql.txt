@@ -1,0 +1,92 @@
+asgiref==3.11.0
+    # via
+    #   -c requirements.txt
+    #   django
+azure-core==1.35.1
+    # via
+    #   -c requirements.txt
+    #   azure-identity
+azure-identity==1.25.1
+    # via
+    #   -c requirements.txt
+    #   mssql-python
+cffi==2.0.0
+    # via
+    #   -c requirements.txt
+    #   cryptography
+charset-normalizer==3.4.3
+    # via
+    #   -c requirements.txt
+    #   requests
+cryptography==46.0.3
+    # via
+    #   -c requirements.txt
+    #   azure-identity
+    #   msal
+    #   pyjwt
+django==5.2.17
+    # via
+    #   -c requirements.txt
+    #   mssql-django
+idna==3.10
+    # via
+    #   -c requirements.txt
+    #   requests
+msal==1.34.0
+    # via
+    #   -c requirements.txt
+    #   azure-identity
+    #   msal-extensions
+msal-extensions==1.3.1
+    # via
+    #   -c requirements.txt
+    #   azure-identity
+mssql-django==2.0.0
+    # via -r requirements_mssql.in
+mssql-python==1.17.0
+    # via
+    #   -r requirements_mssql.in
+    #   mssql-django
+mssql-python-odbc==18.6.2.2
+    # via mssql-python
+mssql-python-rs==0.4.0
+    # via
+    #   -r requirements_mssql.in
+    #   mssql-python
+pycparser==2.23
+    # via
+    #   -c requirements.txt
+    #   cffi
+pyjwt[crypto]==2.15.1
+    # via
+    #   -c requirements.txt
+    #   msal
+    #   pyjwt
+pyodbc==5.4.0
+    # via
+    #   -r requirements_mssql.in
+    #   mssql-django
+requests==2.32.5
+    # via
+    #   -c requirements.txt
+    #   azure-core
+    #   msal
+six==1.17.0
+    # via
+    #   -c requirements.txt
+    #   azure-core
+sqlparse==0.6.1
+    # via
+    #   -c requirements.txt
+    #   django
+typing-extensions==4.15.0
+    # via
+    #   -c requirements.txt
+    #   azure-core
+    #   azure-identity
+tzdata==2026.6
+    # via mssql-django
+urllib3==2.8.0
+    # via
+    #   -c requirements.txt
+    #   requests
