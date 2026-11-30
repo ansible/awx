@@ -19,6 +19,7 @@ from django.core.exceptions import FieldDoesNotExist
 # REST Framework
 from rest_framework.exceptions import ParseError
 
+from ansible_base.lib.mssql.bulk import MSSQLSafeManager
 from ansible_base.lib.utils.models import prevent_search
 
 # AWX
@@ -1082,6 +1083,8 @@ class JobHostSummary(CreatedModifiedModel):
     """
     Per-host statistics for each job.
     """
+
+    objects = MSSQLSafeManager()
 
     class Meta:
         app_label = 'main'
