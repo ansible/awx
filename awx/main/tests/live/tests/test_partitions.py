@@ -38,11 +38,14 @@ def _indexdef(index_name):
 
 
 @pytest.mark.parametrize('event_class', EVENT_CLASSES)
-def test_event_table_has_a_unique_counter_index_for_new_partitions(event_class):
-    """A unique (job, job_created, counter) index exists ON ONLY the parent, so partitions created after
-    the migration inherit it; partitions that already existed are left alone."""
+def test_only_job_event_table_has_a_unique_counter_index_for_new_partitions(event_class):
+    """Only JobEvent has a unique counter index ON ONLY the parent, inherited by new partitions;
+    partitions that already existed are left alone."""
     table = event_class._meta.db_table
     indexdef = _indexdef(f'{table}_counter_uniq')
+    if event_class is not JobEvent:
+        assert indexdef is None, f'{table} should not have a unique counter index'
+        return
     assert indexdef is not None, f'{table} has no unique counter index'
     assert indexdef.startswith(f'CREATE UNIQUE INDEX {table}_counter_uniq ON ONLY public.{table} ')
     assert indexdef.endswith(f'({event_class.JOB_REFERENCE}, job_created, counter)')

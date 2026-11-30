@@ -1,24 +1,16 @@
-"""Unique (job, job_created, counter) index on the partitioned event tables.
+"""Unique (job, job_created, counter) index on the partitioned JobEvent table.
 
 Adoption can stream one receptor work unit twice, so the callback receiver relies on this index to
-refuse an event that is already stored. It is created ON ONLY each parent table: that is instant,
+refuse an event that is already stored. It is created ON ONLY the parent table: that is instant,
 because no existing partition gets built, and every partition attached afterwards gets the index.
 Partitions that already exist are left without it until cleanup drops them, and Postgres keeps
 reporting the parent index as invalid for that reason. job_created is the partition key, so a
 duplicate can never span partitions and the per-partition indexes are enough to keep it out.
 """
 
-from django.db import migrations
+from django.db import migrations, models
 
 from ._vendor_aware import dbawaremigrations
-
-EVENT_TABLES = (
-    ('main_jobevent', 'job_id'),
-    ('main_projectupdateevent', 'project_update_id'),
-    ('main_inventoryupdateevent', 'inventory_update_id'),
-    ('main_adhoccommandevent', 'ad_hoc_command_id'),
-    ('main_systemjobevent', 'system_job_id'),
-)
 
 
 class Migration(migrations.Migration):
@@ -27,12 +19,27 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        dbawaremigrations.RunSQL(
-            sql=[
-                f'CREATE UNIQUE INDEX IF NOT EXISTS {table}_counter_uniq ON ONLY {table} ({job_ref}, job_created, counter)' for table, job_ref in EVENT_TABLES
+        # Keep database creation separate from Django's constraint state: ON ONLY is required
+        # to avoid building unique indexes on existing partitions, which may contain duplicates.
+        # New partitions inherit the index automatically. Do not replace this SQL with a normal
+        # AddConstraint database operation, which would also index existing partitions.
+        # The state constraint deliberately uses positional F() expressions, not fields=:
+        # Django must manage this standalone index with CREATE UNIQUE INDEX / DROP INDEX,
+        # rather than ALTER TABLE ADD/DROP CONSTRAINT. SQLite intentionally executes no SQL.
+        migrations.SeparateDatabaseAndState(
+            database_operations=[
+                dbawaremigrations.RunSQL(
+                    sql='CREATE UNIQUE INDEX IF NOT EXISTS main_jobevent_counter_uniq ON ONLY main_jobevent (job_id, job_created, counter)',
+                    reverse_sql='DROP INDEX IF EXISTS main_jobevent_counter_uniq',
+                    sqlite_sql=dbawaremigrations.RunSQL.noop,
+                    sqlite_reverse_sql=dbawaremigrations.RunSQL.noop,
+                ),
             ],
-            reverse_sql=[f'DROP INDEX IF EXISTS {table}_counter_uniq' for table, _ in EVENT_TABLES],
-            sqlite_sql=dbawaremigrations.RunSQL.noop,
-            sqlite_reverse_sql=dbawaremigrations.RunSQL.noop,
+            state_operations=[
+                migrations.AddConstraint(
+                    model_name='jobevent',
+                    constraint=models.UniqueConstraint(models.F('job'), models.F('job_created'), models.F('counter'), name='main_jobevent_counter_uniq'),
+                ),
+            ],
         ),
     ]

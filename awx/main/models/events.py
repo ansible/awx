@@ -482,6 +482,10 @@ class JobEvent(BasePlaybookEvent):
     class Meta:
         app_label = 'main'
         ordering = ('pk',)
+        # F() expressions use CREATE/DROP INDEX rather than ALTER TABLE ADD/DROP CONSTRAINT.
+        constraints = [
+            models.UniqueConstraint(models.F('job'), models.F('job_created'), models.F('counter'), name='main_jobevent_counter_uniq'),
+        ]
         indexes = [
             models.Index(fields=['job', 'job_created', 'event']),
             models.Index(fields=['job', 'job_created', 'uuid']),
