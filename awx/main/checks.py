@@ -5,7 +5,7 @@ checks keys containing a BoundedTextField; other SQL Server schema limitations
 are outside this preparatory change.
 """
 
-import django.apps
+from django.apps import apps
 from django.conf import settings
 from django.core.checks import Error, register
 from django.core.exceptions import FieldDoesNotExist
@@ -48,10 +48,11 @@ def _is_indexed_or_unique(field, model):
 
 
 def _awx_models():
-    "Concrete, non-proxy models of AWX apps."
-    for model in django.apps.apps.get_models():
-        if not model._meta.proxy and not model._meta.abstract and django.apps.apps.get_app_config(model._meta.app_label).name.startswith('awx.'):
-            yield model
+    """Concrete, non-proxy models of AWX apps."""
+    for app_label in ('main', 'conf'):
+        for model in apps.get_app_config(app_label).get_models():
+            if not model._meta.proxy:
+                yield model
 
 
 def _local_fields(model):
