@@ -949,6 +949,12 @@ class AWXReceptorJob:
                         raise SignalExit()
                     res = self._await_processor(processor_future, work, reader, resultsock)
                 except SignalExit:
+                    # The bare `raise SignalExit()` above does not clear raise_exception the
+                    # way raise_if_needed() does, so a second signal arriving during cleanup
+                    # would raise inside it: the results socket would never be shut down,
+                    # the processor would stay blocked, and the executor join would wedge the
+                    # dispatcher worker. Clear it before any cleanup runs (AAP-100028).
+                    signal_state.raise_exception = False
                     res = self._on_signal_exit(work, resultsock, resultfile)
                     # The outer finally must not tear the stream down again.
                     resultsock, resultfile = None, None
