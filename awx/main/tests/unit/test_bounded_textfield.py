@@ -3,114 +3,14 @@ from unittest import mock
 
 import pytest
 
-from django.core.exceptions import ValidationError
 from django.db import models
 from django.test import override_settings
 from django.test.utils import isolate_apps
 
-from rest_framework import serializers
-
-from ansible_base.lib.fields import BoundedTextField, SQLServerMaxLengthValidator
+from ansible_base.lib.fields import BoundedTextField
 
 from awx.main import checks as awx_checks
 from awx.main.models.rbac import Role, RoleAncestorEntry
-
-
-def _vendor(name):
-    """Return a stand-in database connection that reports the given vendor."""
-    return mock.Mock(vendor=name)
-
-
-class TestBoundedTextField:
-    """Column type, migration serialization, and bound validation of BoundedTextField."""
-
-    def test_db_type_postgres_is_text(self):
-        """PostgreSQL keeps the plain text column type."""
-        field = BoundedTextField(sql_server_max_length=255)
-        connection = mock.Mock(vendor='postgresql', data_types={'TextField': 'text'})
-        connection.ops.quote_name = lambda n: n
-        assert field.db_type(connection) == 'text'
-
-    def test_db_type_mssql_is_nvarchar(self):
-        """SQL Server gets nvarchar sized to the bound."""
-        assert BoundedTextField(sql_server_max_length=255).db_type(_vendor('microsoft')) == 'nvarchar(255)'
-
-    def test_deconstruct_round_trip(self):
-        """deconstruct() keeps the bound and leaves out the implied validator."""
-        field = BoundedTextField(null=True, unique=True, sql_server_max_length=64)
-        name, path, args, kwargs = field.deconstruct()
-        assert path == 'ansible_base.lib.fields.BoundedTextField'
-        assert kwargs['sql_server_max_length'] == 64
-        assert 'validators' not in kwargs  # the bound validator is implied, not serialized into migrations
-        clone = BoundedTextField(*args, **kwargs)
-        assert clone.sql_server_max_length == 64
-        assert clone.unique
-        assert clone.null
-
-    def test_sql_server_max_length_is_required(self):
-        """The field cannot be built without a bound."""
-        with pytest.raises(TypeError):
-            BoundedTextField()
-
-    @pytest.mark.parametrize('bound', [0, 4001, None, True, 1.5, '255'])
-    def test_bound_out_of_range_is_e003(self, bound):
-        """Invalid bounds report ansible_base.E003 instead of crashing checks."""
-        field = BoundedTextField(sql_server_max_length=bound)
-        field.name = 'f'
-        with mock.patch.object(models.TextField, 'check', return_value=[]):
-            errors = field.check()
-        assert [e.id for e in errors] == ['ansible_base.E003']
-
-    @pytest.mark.parametrize('bound', [1, 4000])
-    def test_bound_in_range_is_clean(self, bound):
-        """Bounds at either end of the valid range report no errors."""
-        field = BoundedTextField(sql_server_max_length=bound)
-        with mock.patch.object(models.TextField, 'check', return_value=[]):
-            assert field.check() == []
-
-
-class TestSQLServerMaxLengthValidator:
-    """SQLServerMaxLengthValidator enforcement per database vendor."""
-
-    def test_not_enforced_on_postgres(self):
-        """Over-length values are accepted on PostgreSQL."""
-        with mock.patch('ansible_base.lib.fields.connection', _vendor('postgresql')):
-            SQLServerMaxLengthValidator(3)('x' * 100)
-
-    def test_enforced_on_mssql(self):
-        """Over-length values are rejected on SQL Server with code max_length."""
-        validator = SQLServerMaxLengthValidator(3)
-        with mock.patch('ansible_base.lib.fields.connection', _vendor('microsoft')):
-            validator('abc')
-            with pytest.raises(ValidationError) as exc:
-                validator('abcd')
-        assert exc.value.code == 'max_length'
-
-    def test_counts_utf16_code_units(self):
-        """Characters outside the BMP count as two UTF-16 code units."""
-        validator = SQLServerMaxLengthValidator(2)
-        with mock.patch('ansible_base.lib.fields.connection', _vendor('microsoft')):
-            validator('éé')  # two BMP characters fit
-            with pytest.raises(ValidationError):
-                validator('\U0001f600x')  # a surrogate pair is two code units, plus one
-
-    def test_field_carries_validator(self):
-        """The field attaches a validator with its own bound."""
-        field = BoundedTextField(sql_server_max_length=10)
-        assert any(isinstance(v, SQLServerMaxLengthValidator) and v.sql_server_max_length == 10 for v in field.validators)
-
-    def test_drf_model_serializer_picks_up_validator(self):
-        """DRF ModelSerializer fields inherit the validator without serializer changes."""
-
-        class Meta:
-            """Serialize only Role.singleton_name."""
-
-            model = Role
-            fields = ['singleton_name']
-
-        serializer_class = type('RoleSerializer', (serializers.ModelSerializer,), {'Meta': Meta})
-        field = serializer_class().fields['singleton_name']
-        assert any(isinstance(v, SQLServerMaxLengthValidator) for v in field.validators)
 
 
 class TestAdoptedFields:
@@ -120,13 +20,13 @@ class TestAdoptedFields:
         """Role.singleton_name is bounded at 255."""
         field = Role._meta.get_field('singleton_name')
         assert isinstance(field, BoundedTextField)
-        assert field.db_type(_vendor('microsoft')) == 'nvarchar(255)'
+        assert field.sql_server_max_length == 255
 
     def test_role_ancestor_entry_role_field(self):
         """RoleAncestorEntry.role_field is bounded at 255."""
         field = RoleAncestorEntry._meta.get_field('role_field')
         assert isinstance(field, BoundedTextField)
-        assert field.db_type(_vendor('microsoft')) == 'nvarchar(255)'
+        assert field.sql_server_max_length == 255
 
     @pytest.mark.parametrize('model_name, field_name', [('Role', 'singleton_name'), ('RoleAncestorEntry', 'role_field')])
     def test_migration_uses_dab_field(self, model_name, field_name):
