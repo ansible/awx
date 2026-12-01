@@ -42,4 +42,10 @@ class Migration(migrations.Migration):
                 ),
             ],
         ),
+        # Replace the old non-unique index, including its indexes on existing partitions.
+        # Those existing partitions will have no counter index until cleanup drops them.
+        migrations.RemoveIndex(
+            model_name='jobevent',
+            name='main_jobeve_job_id_51c382_idx',
+        ),
     ]
