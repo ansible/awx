@@ -490,7 +490,6 @@ class JobEvent(BasePlaybookEvent):
             models.Index(fields=['job', 'job_created', 'event']),
             models.Index(fields=['job', 'job_created', 'uuid']),
             models.Index(fields=['job', 'job_created', 'parent_uuid']),
-            models.Index(fields=['job', 'job_created', 'counter']),
         ]
 
     id = models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')

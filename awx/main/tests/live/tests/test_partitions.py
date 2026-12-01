@@ -49,6 +49,7 @@ def test_only_job_event_table_has_a_unique_counter_index_for_new_partitions(even
     assert indexdef is not None, f'{table} has no unique counter index'
     assert indexdef.startswith(f'CREATE UNIQUE INDEX {table}_counter_uniq ON ONLY public.{table} ')
     assert indexdef.endswith(f'({event_class.JOB_REFERENCE}, job_created, counter)')
+    assert _indexdef('main_jobeve_job_id_51c382_idx') is None
 
 
 def test_a_new_partition_rejects_a_duplicate_event():
