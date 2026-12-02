@@ -20,7 +20,7 @@ _MSSQL_OPTIONS = {
 DATABASES = {
     "default": {
         "ENGINE": "ansible_base.backends.mssql",
-        "HOST": os.getenv("AWX_TEST_DB_HOST", "localhost"),
+        "HOST": os.getenv("AWX_TEST_DB_HOST", "127.0.0.1"),
         "PORT": int(os.getenv("AWX_TEST_DB_PORT", "14433")),
         "NAME": "master",
         "USER": "sa",

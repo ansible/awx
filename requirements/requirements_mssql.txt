@@ -43,13 +43,13 @@ msal-extensions==1.3.1
     #   azure-identity
 mssql-django==2.0.0
     # via -r requirements_mssql.in
-mssql-python==1.17.0
+mssql-python==1.19.0
     # via
     #   -r requirements_mssql.in
     #   mssql-django
 mssql-python-odbc==18.6.2.2
     # via mssql-python
-mssql-python-rs==0.4.0
+mssql-python-rs==0.5.0
     # via
     #   -r requirements_mssql.in
     #   mssql-python
@@ -62,7 +62,7 @@ pyjwt[crypto]==2.15.1
     #   -c requirements.txt
     #   msal
     #   pyjwt
-pyodbc==5.4.0
+pyodbc==5.5.0
     # via
     #   -r requirements_mssql.in
     #   mssql-django

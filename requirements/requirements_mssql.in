@@ -1,26 +1,10 @@
 # SQL Server backend support, tech preview (ANSTRAT-1887 / AAP-98734).
-# Opt-in layer: install on top of requirements.txt, e.g.
-#   pip install -r requirements/requirements_mssql.txt
-# The ODBC stack stays out of the base requirements so PostgreSQL-only
-# environments never need unixODBC or Microsoft's driver binaries.
-#
-# Pins track django-ansible-base devel's requirements/requirements_all.txt
-# (mssql-django==2.0.0, mssql-python==1.17.0, mssql-python-rs==0.4.0,
-# pyodbc==5.4.0, plus the transitive mssql-python-odbc==18.6.2.2 which ships
-# the ODBC driver library) so the versions AWX tests against match the ones
-# DAB's own mssql suite validates. When DAB bumps them, bump them here.
-# requirements_mssql.txt is compiled with requirements.txt as a constraint
-# (pip-compile -c requirements.txt), so shared dependencies cannot drift from
-# the base lockfile.
-#
-# pyodbc is left unpinned in this file and aligned by hand to DAB's pin in the
-# compiled .txt (pip-compile otherwise picks the newest release). certifi is
-# dropped from the compiled output because AWX installs system-certifi from
-# requirements_git.txt.
-#
-# dispatcherd[sqlserver] is deliberately absent until the Phase 2 dispatcherd
-# pin bump.
+# Opt-in layer installed on top of requirements.txt (see the Makefile mssql
+# recipe). The ODBC stack stays out of the base requirements so
+# PostgreSQL-only environments never need unixODBC or Microsoft's driver
+# binaries. Versions resolve independently against the base lockfile;
+# refresh with: cd requirements && ./updater.sh mssql
 mssql-django
-mssql-python==1.17.0
-mssql-python-rs==0.4.0
+mssql-python
+mssql-python-rs
 pyodbc
