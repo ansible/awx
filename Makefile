@@ -248,13 +248,7 @@ docker_update_requirements_dev:
 # too. On Docker Engine < 28.0.0, loopback-published ports can be reachable
 # from the local L2 network: don't use the default password on untrusted networks.
 #
-# Run the suite against it (as root in the awx_devel container):
-#   make mssql
-#   docker run --rm --network host -e MSSQL_SA_PASSWORD \
-#     -v $(pwd):/awx_devel/:Z --workdir=/awx_devel --entrypoint bash \
-#     ghcr.io/ansible/awx_devel:devel -c \
-#     "dnf install -y -q unixODBC && pip install -q -r requirements/requirements_mssql.txt && \
-#      pytest --ds awx.main.tests.mssql_settings <tests>"
+# Run the suite against it with `make mssql-test` (see that target).
 mssql:
 	@if docker ps -q -f name=^awx_mssql$$ | grep -q .; then \
 		echo "awx_mssql container is already running"; \
@@ -274,6 +268,19 @@ mssql:
 ## Stop and remove the local SQL Server container (fresh database on next start).
 stop-mssql:
 	-docker rm -f awx_mssql
+
+## Run the test suite against the local SQL Server container (see `make mssql`),
+## in a one-shot awx_devel container like CI's docker-runner. TESTS defaults to a
+## small known-good module; pass TESTS="awx/main/tests/..." to run more. Export
+## MSSQL_SA_PASSWORD if the container was created with a non-default password.
+MSSQL_TEST_IMAGE ?= ghcr.io/ansible/awx_devel:devel
+TESTS ?= awx/main/tests/functional/models/test_host_metric.py
+mssql-test:
+	docker run --rm --network host -e MSSQL_SA_PASSWORD \
+		-v $(shell pwd):/awx_devel/:Z --workdir=/awx_devel --entrypoint bash \
+		$(MSSQL_TEST_IMAGE) -c \
+		"dnf install -y -q unixODBC && pip install -q -r requirements/requirements_mssql.txt && \
+		 pytest --ds awx.main.tests.mssql_settings $(TESTS)"
 
 ## "Install" awx package in development mode.
 develop:
