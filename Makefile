@@ -269,13 +269,13 @@ mssql:
 		docker start awx_mssql; \
 	else \
 		echo "Creating new awx_mssql container"; \
-		docker run -d --name awx_mssql -p 127.0.0.1:14433:1433 \
-			-e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD='$(MSSQL_SA_PASSWORD)' \
+		MSSQL_SA_PASSWORD='$(MSSQL_SA_PASSWORD)' docker run -d --name awx_mssql -p 127.0.0.1:14433:1433 \
+			-e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD \
 			-e MSSQL_COLLATION=Latin1_General_100_CS_AS \
 			mcr.microsoft.com/mssql/server:2025-latest; \
 	fi
 	@echo "Waiting for SQL Server to be healthy..."
-	@timeout 90 bash -c 'until docker exec awx_mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$(MSSQL_SA_PASSWORD)" -C -Q "SELECT 1" -b > /dev/null 2>&1; do sleep 1; done' && echo "SQL Server is ready"
+	@MSSQL_SA_PASSWORD='$(MSSQL_SA_PASSWORD)' timeout 90 bash -c 'until docker exec awx_mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -C -Q "SELECT 1" -b > /dev/null 2>&1; do sleep 1; done' && echo "SQL Server is ready"
 
 ## Stop and remove the local SQL Server container (fresh database on next start).
 stop-mssql:
