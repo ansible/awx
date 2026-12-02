@@ -10,12 +10,13 @@ import re
 from django.apps import apps
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction, connection
-from django.db.models import Min, Max
+from django.db.models import Exists, Max, Min, OuterRef
 from django.db.models.signals import pre_save, post_save, pre_delete, post_delete, m2m_changed
 from django.utils.timezone import now
 
 # AWX
 from awx.main.models import Job, JobHostSummary, AdHocCommand, ProjectUpdate, InventoryUpdate, SystemJob, WorkflowJob, Notification
+from awx.main.constants import ACTIVE_STATES
 from awx.main.utils import unified_job_class_to_event_table_name
 
 
@@ -50,6 +51,14 @@ def dt_to_partition_name(tbl_name, dt):
 
 
 JHS_CHUNK_SIZE = 1000
+
+
+def _ensure_project_cleanup_supported(dry_run):
+    if connection.vendor == 'microsoft' and not dry_run:
+        raise CommandError(
+            'SQL Server project-update retention is unsupported until a concurrency-safe implementation is available. '
+            'Use --dry-run, or explicitly select other cleanup modes without --project-updates.'
+        )
 
 
 def _pre_delete_job_host_summaries(job_pks, logger=None):
@@ -100,18 +109,63 @@ class DeleteMeta:
         self.parts_no_drop = set()  # Set in identify_excluded_partitions()
         self.parts_to_drop = set()  # Set in find_partitions_to_drop()
         self.jobs_pk_list = []  # Set in find_jobs_to_delete()
+        self.dependent_inventory_pks = []  # Set in find_jobs_to_delete() for SQL Server
         self.jobs_to_delete_count = 0  # Set in find_jobs_to_delete()
         self.jobs_no_delete_count = 0  # Set in find_jobs_to_delete()
 
     def find_jobs_to_delete(self):
-        self.jobs_qs = self.job_class.objects.filter(created__lt=self.cutoff).values_list('pk', 'status', 'created')
-        for pk, status, created in self.jobs_qs:
-            if status not in ['pending', 'waiting', 'running']:
+        fields = ['pk', 'status', 'created']
+        parent = None
+        active_states = ACTIVE_STATES if connection.vendor == 'microsoft' else ['pending', 'waiting', 'running']
+        if connection.vendor == 'microsoft':
+            if self.job_class is ProjectUpdate:
+                parent, source = 'project', 'scm_type'
+            elif self.job_class is InventoryUpdate:
+                parent, source = 'inventory_source', 'source'
+            if parent:
+                fields.extend((f'{parent}__{source}', f'{parent}__current_job_id', f'{parent}__last_job_id'))
+        self.jobs_qs = self.job_class.objects.filter(created__lt=self.cutoff).values_list(*fields)
+        protected = self._collect_candidate_jobs(parent, active_states)
+        self.jobs_no_delete_count = (self.job_class.objects.filter(created__gte=self.cutoff) | self.job_class.objects.filter(status__in=active_states)).count()
+        if connection.vendor == 'microsoft' and self.job_class is ProjectUpdate:
+            self._protect_project_dependencies(protected, active_states)
+        if protected:
+            self.jobs_pk_list = [pk for pk in self.jobs_pk_list if pk not in protected]
+            self.jobs_to_delete_count -= len(protected)
+            self.jobs_no_delete_count += len(protected)
+
+    def _collect_candidate_jobs(self, parent, active_states):
+        """Collect eligible jobs and protect current or last updates."""
+        protected = set()
+        for row in self.jobs_qs:
+            pk, status, _ = row[:3]
+            if status not in active_states:
                 self.jobs_to_delete_count += 1
                 self.jobs_pk_list.append(pk)
-        self.jobs_no_delete_count = (
-            self.job_class.objects.filter(created__gte=self.cutoff) | self.job_class.objects.filter(status__in=['pending', 'waiting', 'running'])
-        ).count()
+                if parent and row[3] and pk in row[4:6]:
+                    protected.add(pk)
+        return protected
+
+    def _protect_project_dependencies(self, protected, active_states):
+        """Protect projects with active, recent, or referenced inventory updates."""
+        dependents = []
+        for offset in range(0, len(self.jobs_pk_list), JHS_CHUNK_SIZE):
+            chunk = self.jobs_pk_list[offset : offset + JHS_CHUNK_SIZE]
+            rows = InventoryUpdate.objects.filter(source_project_update_id__in=chunk).values_list(
+                'pk',
+                'source_project_update_id',
+                'status',
+                'created',
+                'inventory_source__source',
+                'inventory_source__current_job_id',
+                'inventory_source__last_job_id',
+            )
+            for pk, project_pk, status, created, source, current_pk, last_pk in rows:
+                if status in active_states or created is None or created >= self.cutoff or (source and pk in (current_pk, last_pk)):
+                    protected.add(project_pk)
+                else:
+                    dependents.append((project_pk, pk))
+        self.dependent_inventory_pks = [pk for project_pk, pk in dependents if project_pk not in protected]
 
     def identify_excluded_partitions(self):
         part_drop = {}
@@ -130,9 +184,42 @@ class DeleteMeta:
 
     def delete_jobs(self):
         if not self.dry_run:
+            if connection.vendor == 'microsoft':
+                # Keep each IN clause below SQL Server's 2,100-parameter limit.
+                for offset in range(0, len(self.jobs_pk_list), JHS_CHUNK_SIZE):
+                    chunk = self.jobs_pk_list[offset : offset + JHS_CHUNK_SIZE]
+                    if self.job_class is Job:
+                        _pre_delete_job_host_summaries(chunk, self.logger)
+                    self.job_class.objects.filter(pk__in=chunk).delete()
+                return
             if self.job_class is Job:
                 _pre_delete_job_host_summaries(self.jobs_pk_list, self.logger)
             self.job_class.objects.filter(pk__in=self.jobs_pk_list).delete()
+
+    def delete_mssql_events(self):
+        """Delete events belonging to the selected jobs from unpartitioned tables."""
+        if self.dry_run or not self.jobs_pk_list:
+            return
+        job = self.job_class()
+        event_model = job.event_class
+        key = f'{job.event_parent_key}__in'
+        for offset in range(0, len(self.jobs_pk_list), JHS_CHUNK_SIZE):
+            chunk = self.jobs_pk_list[offset : offset + JHS_CHUNK_SIZE]
+            event_model.objects.filter(**{key: chunk}).delete()
+        if self.dependent_inventory_pks:
+            inventory = InventoryUpdate()
+            key = f'{inventory.event_parent_key}__in'
+            for offset in range(0, len(self.dependent_inventory_pks), JHS_CHUNK_SIZE):
+                chunk = self.dependent_inventory_pks[offset : offset + JHS_CHUNK_SIZE]
+                inventory.event_class.objects.filter(**{key: chunk}).delete()
+
+    def delete_mssql_orphan_events(self):
+        """Reclaim old events whose jobs were deleted outside retention cleanup."""
+        if self.dry_run:
+            return
+        job = self.job_class()
+        parents = self.job_class.objects.filter(pk=OuterRef(job.event_parent_key))
+        job.event_class.objects.filter(job_created__lt=self.cutoff).filter(~Exists(parents)).delete()
 
     def find_partitions_to_drop(self):
         tbl_name = unified_job_class_to_event_table_name(self.job_class)
@@ -172,7 +259,14 @@ class DeleteMeta:
             self.logger.debug("No event partitions to drop")
 
     def delete(self):
+        if connection.vendor == 'microsoft' and not self.dry_run and self.job_class is ProjectUpdate:
+            _ensure_project_cleanup_supported(self.dry_run)
         self.find_jobs_to_delete()
+        if connection.vendor == 'microsoft':
+            self.delete_mssql_events()
+            self.delete_jobs()
+            self.delete_mssql_orphan_events()
+            return (self.jobs_no_delete_count, self.jobs_to_delete_count)
         self.identify_excluded_partitions()
         self.find_partitions_to_drop()
         self.drop_partitions()
@@ -341,6 +435,7 @@ class Command(BaseCommand):
         return skipped, deleted
 
     def cleanup_project_updates(self):
+        _ensure_project_cleanup_supported(self.dry_run)
         skipped, deleted = 0, 0
         project_updates = ProjectUpdate.objects.filter(created__lt=self.cutoff)
         pk_list = []
@@ -479,6 +574,19 @@ class Command(BaseCommand):
         if not models_to_cleanup:
             models_to_cleanup.update(model_names)
 
+        if 'project_updates' in models_to_cleanup and connection.vendor == 'microsoft' and not self.dry_run:
+            if models_to_cleanup == {'project_updates'}:
+                # The only requested mode cannot be honored; fail visibly instead
+                # of exiting successfully without cleaning anything.
+                _ensure_project_cleanup_supported(self.dry_run)
+            else:
+                self.logger.warning(
+                    'SQL Server project-update retention is unsupported until a concurrency-safe implementation '
+                    'is available; skipping project updates in this cleanup run. Other requested cleanup modes '
+                    'continue, and project-update data is retained until support is added.'
+                )
+                models_to_cleanup.discard('project_updates')
+
         # Completely disconnect all signal handlers.  This is very aggressive,
         # but it will be ok since this command is run in its own process.  The
         # core of the logic is borrowed from Signal.disconnect().
@@ -489,13 +597,17 @@ class Command(BaseCommand):
 
         with transaction.atomic():
             for m in models_to_cleanup:
-                skipped, deleted = getattr(self, 'cleanup_%s' % m)()
-
                 func = getattr(self, 'cleanup_%s_partition' % m, None)
-                if func:
-                    skipped_partition, deleted_partition = func()
-                    skipped += skipped_partition
-                    deleted += deleted_partition
+                if connection.vendor == 'microsoft' and func:
+                    # SQL Server uses the current event tables without the legacy
+                    # PostgreSQL partition and _unpartitioned table paths.
+                    skipped, deleted = func()
+                else:
+                    skipped, deleted = getattr(self, 'cleanup_%s' % m)()
+                    if func:
+                        skipped_partition, deleted_partition = func()
+                        skipped += skipped_partition
+                        deleted += deleted_partition
 
                 if self.dry_run:
                     self.logger.log(99, '%s: %d would be deleted, %d would be skipped.', m.replace('_', ' '), deleted, skipped)
@@ -503,7 +615,7 @@ class Command(BaseCommand):
                     self.logger.log(99, '%s: %d deleted, %d skipped.', m.replace('_', ' '), deleted, skipped)
 
         # Deleting unpartitioned tables cannot be done in same transaction as updates to related tables
-        if not self.dry_run:
+        if not self.dry_run and connection.vendor != 'microsoft':
             with transaction.atomic():
                 for m in models_to_cleanup:
                     unified_job_class_name = m[:-1].title().replace('Management', 'System').replace('_', '')
