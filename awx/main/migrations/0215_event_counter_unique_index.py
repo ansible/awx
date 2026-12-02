@@ -26,11 +26,29 @@ class Migration(migrations.Migration):
         # The state constraint deliberately uses positional F() expressions, not fields=:
         # Django must manage this standalone index with CREATE UNIQUE INDEX / DROP INDEX,
         # rather than ALTER TABLE ADD/DROP CONSTRAINT. SQLite intentionally executes no SQL.
+        #
+        # Django 5.2.17 autodetects these model changes as RemoveIndex, then AddConstraint.
+        # Its PostgreSQL SQL (wrapped here for readability) is:
+        #   DROP INDEX IF EXISTS "main_jobeve_job_id_51c382_idx";
+        #   CREATE UNIQUE INDEX "main_jobevent_counter_uniq"
+        #       ON "main_jobevent" ("job_id", "job_created", "counter");
+        # We create first, then drop the old index, within this atomic migration. The CREATE
+        # below differs from Django's SQL only by ONLY. Do not add IF NOT EXISTS: Django
+        # would fail if the name already existed, and silently accepting it would not verify
+        # that the existing index has the intended definition.
+        #
+        # Django's reverse SQL drops the unique index and recreates the non-unique index:
+        #   DROP INDEX IF EXISTS "main_jobevent_counter_uniq";
+        #   CREATE INDEX "main_jobeve_job_id_51c382_idx"
+        #       ON "main_jobevent" ("job_id", "job_created", "counter");
+        # Our reverse uses those same statements in the opposite order: RemoveIndex reverses
+        # first, rebuilding the old index on existing partitions, then RunSQL drops the unique
+        # index. Keep IF EXISTS on the DROP: that matches Django's PostgreSQL SQL.
         migrations.SeparateDatabaseAndState(
             database_operations=[
                 dbawaremigrations.RunSQL(
-                    sql='CREATE UNIQUE INDEX IF NOT EXISTS main_jobevent_counter_uniq ON ONLY main_jobevent (job_id, job_created, counter)',
-                    reverse_sql='DROP INDEX IF EXISTS main_jobevent_counter_uniq',
+                    sql='CREATE UNIQUE INDEX "main_jobevent_counter_uniq" ON ONLY "main_jobevent" ("job_id", "job_created", "counter")',
+                    reverse_sql='DROP INDEX IF EXISTS "main_jobevent_counter_uniq"',
                     sqlite_sql=dbawaremigrations.RunSQL.noop,
                     sqlite_reverse_sql=dbawaremigrations.RunSQL.noop,
                 ),
