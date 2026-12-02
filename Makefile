@@ -242,7 +242,7 @@ docker_update_requirements_dev:
 
 # Recipe for running the unit/functional suite against SQL Server (copy verbatim):
 #   make mssql
-#   docker run --rm --network host -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+#   docker run --rm --network host -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 -e MSSQL_SA_PASSWORD \
 #     -v $(pwd):/awx_devel/:Z --workdir=/awx_devel --entrypoint bash ghcr.io/ansible/awx_devel:devel -c \
 #     "dnf install -y -q unixODBC && pip install -q -r requirements/requirements_mssql.txt && \
 #      pytest --ds awx.main.tests.mssql_settings -p no:cacheprovider <tests>"
@@ -253,14 +253,16 @@ docker_update_requirements_dev:
 # run, drop the leftover test_awx_mssql database (or `make stop-mssql`) before retrying.
 ## Start a local SQL Server 2025 container for the SQL Server tech preview test suite.
 # Reuses the container if it already exists. Test settings: awx.main.tests.mssql_settings
-# Container: awx_mssql, host port: 14433 (loopback only), SA password: $(MSSQL_SA_PASSWORD)
+# Container: awx_mssql, host port: 14433 (loopback only), SA password: $${MSSQL_SA_PASSWORD:-default}
 # Collation matches what AWX expects (case-sensitive, like PostgreSQL).
 # Security note: the port is published to 127.0.0.1 only, but on Docker Engine older
 # than 28.0.0 the userland proxy can still expose loopback-published ports to the
 # local L2 network. The default SA password is for local testing only — do not run
 # `make mssql` with the default password on an untrusted network (or use a pre-28
 # workaround such as a firewall rule blocking 14433 from other hosts).
-MSSQL_SA_PASSWORD ?= YourStrong!Passw0rd
+# Override the SA password by exporting MSSQL_SA_PASSWORD before `make mssql` (the
+# value passes through verbatim; make variable expansion would mangle passwords
+# containing `$`). Export it for the pytest container too — see the recipe above.
 mssql:
 	@if docker ps -q -f name=^awx_mssql$$ | grep -q .; then \
 		echo "awx_mssql container is already running"; \
@@ -269,13 +271,13 @@ mssql:
 		docker start awx_mssql; \
 	else \
 		echo "Creating new awx_mssql container"; \
-		MSSQL_SA_PASSWORD='$(MSSQL_SA_PASSWORD)' docker run -d --name awx_mssql -p 127.0.0.1:14433:1433 \
-			-e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD \
+		docker run -d --name awx_mssql -p 127.0.0.1:14433:1433 \
+			-e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD="$${MSSQL_SA_PASSWORD:-YourStrong!Passw0rd}" \
 			-e MSSQL_COLLATION=Latin1_General_100_CS_AS \
 			mcr.microsoft.com/mssql/server:2025-latest; \
 	fi
 	@echo "Waiting for SQL Server to be healthy..."
-	@MSSQL_SA_PASSWORD='$(MSSQL_SA_PASSWORD)' timeout 90 bash -c 'until docker exec awx_mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -C -Q "SELECT 1" -b > /dev/null 2>&1; do sleep 1; done' && echo "SQL Server is ready"
+	@timeout 90 bash -c 'until docker exec awx_mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$${MSSQL_SA_PASSWORD:-YourStrong!Passw0rd}" -C -Q "SELECT 1" -b > /dev/null 2>&1; do sleep 1; done' && echo "SQL Server is ready"
 
 ## Stop and remove the local SQL Server container (fresh database on next start).
 stop-mssql:
