@@ -240,29 +240,21 @@ docker_update_requirements_dev:
 	AWX_DOCKER_CMD='make update_requirements_dev' $(MAKE) docker-runner
 	@echo "Dev requirements update complete!"
 
-# Recipe for running the unit/functional suite against SQL Server (copy verbatim):
+## Start a local SQL Server 2025 container for the tech preview test suite.
+# Test settings: awx.main.tests.mssql_settings (127.0.0.1:14433, sa, password
+# from MSSQL_SA_PASSWORD, default YourStrong!Passw0rd). Collation matches what
+# AWX expects (case-sensitive). Export MSSQL_SA_PASSWORD to override it — the
+# value passes through verbatim, and it must be exported for the test container
+# too. On Docker Engine < 28.0.0, loopback-published ports can be reachable
+# from the local L2 network: don't use the default password on untrusted networks.
+#
+# Run the suite against it (as root in the awx_devel container):
 #   make mssql
-#   docker run --rm --network host -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 -e MSSQL_SA_PASSWORD \
-#     -v $(pwd):/awx_devel/:Z --workdir=/awx_devel --entrypoint bash ghcr.io/ansible/awx_devel:devel -c \
+#   docker run --rm --network host -e MSSQL_SA_PASSWORD \
+#     -v $(pwd):/awx_devel/:Z --workdir=/awx_devel --entrypoint bash \
+#     ghcr.io/ansible/awx_devel:devel -c \
 #     "dnf install -y -q unixODBC && pip install -q -r requirements/requirements_mssql.txt && \
-#      pytest --ds awx.main.tests.mssql_settings -p no:cacheprovider <tests>"
-# Notes: run as root (the image venv is not writable by other uids); --entrypoint bash is
-# needed because the image entrypoint's unquoted `exec $@` mangles `bash -c "..."`;
-# --network host reaches the container on localhost:14433; unixODBC is required because
-# pyodbc is imported at load even with the bundled mssql-python driver. After an aborted
-# run, drop the leftover test_awx_mssql database (or `make stop-mssql`) before retrying.
-## Start a local SQL Server 2025 container for the SQL Server tech preview test suite.
-# Reuses the container if it already exists. Test settings: awx.main.tests.mssql_settings
-# Container: awx_mssql, host port: 14433 (loopback only), SA password: $${MSSQL_SA_PASSWORD:-default}
-# Collation matches what AWX expects (case-sensitive, like PostgreSQL).
-# Security note: the port is published to 127.0.0.1 only, but on Docker Engine older
-# than 28.0.0 the userland proxy can still expose loopback-published ports to the
-# local L2 network. The default SA password is for local testing only — do not run
-# `make mssql` with the default password on an untrusted network (or use a pre-28
-# workaround such as a firewall rule blocking 14433 from other hosts).
-# Override the SA password by exporting MSSQL_SA_PASSWORD before `make mssql` (the
-# value passes through verbatim; make variable expansion would mangle passwords
-# containing `$`). Export it for the pytest container too — see the recipe above.
+#      pytest --ds awx.main.tests.mssql_settings <tests>"
 mssql:
 	@if docker ps -q -f name=^awx_mssql$$ | grep -q .; then \
 		echo "awx_mssql container is already running"; \
