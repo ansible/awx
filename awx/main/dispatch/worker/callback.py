@@ -35,6 +35,13 @@ def _is_unique_constraint_violation(exc):
     """Return True if exc is a unique-key IntegrityError (already stored, safe to skip)."""
     if isinstance(exc.__cause__, psycopg.errors.UniqueViolation):
         return True
+    if django_connection.vendor == 'microsoft':
+        try:
+            from ansible_base.lib.mssql.bulk import is_unique_key_violation
+        except ImportError:
+            # awx_devel images published before the public alias carry only the private helper.
+            from ansible_base.lib.mssql.bulk import _is_unique_key_violation as is_unique_key_violation
+        return is_unique_key_violation(exc)
     return 'UNIQUE constraint failed' in str(exc)  # sqlite, in unit tests
 
 

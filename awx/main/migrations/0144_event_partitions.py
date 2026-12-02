@@ -65,13 +65,43 @@ def migrate_event_data_sqlite(apps, schema_editor):
 
 class FakeAddField(migrations.AddField):
     def database_forwards(self, app_label, schema_editor, from_state, to_state):
-        # On PostgreSQL this is intentionally left blank, because the raw SQL
-        # above creates the partitioned parent table with the column included.
-        # Every other vendor (sqlite, SQL Server) runs neither that SQL nor the
-        # sqlite branch, so the column must be added the normal way or nothing
-        # after this migration can reference it.
-        if schema_editor.connection.vendor.startswith('postgres'):
+        # PostgreSQL creates this column in the raw partitioning SQL above, so
+        # there is nothing to do. SQL Server does not run that SQL: add the
+        # column physically NOT NULL to match PostgreSQL's partition key while
+        # keeping the nullable migration state used by the legacy proxy models.
+        # Every other vendor (sqlite) runs neither that SQL nor the sqlite
+        # branch, so the column must be added the normal way or nothing after
+        # this migration can reference it.
+        vendor = schema_editor.connection.vendor
+        if vendor.startswith('postgres'):
             return
+        if vendor == 'microsoft':
+            to_state = to_state.clone()
+            field = to_state.models[app_label, self.model_name_lower].fields[self.name].clone()
+            field.null = False
+            to_state.alter_field(app_label, self.model_name_lower, self.name, field, preserve_default=True)
+        super().database_forwards(app_label, schema_editor, from_state, to_state)
+
+
+class EventParentAlterField(migrations.AlterField):
+    def _without_constraint(self, state, app_label):
+        state = state.clone()
+        field = state.models[app_label, self.model_name_lower].fields[self.name].clone()
+        field.db_constraint = False
+        state.alter_field(app_label, self.model_name_lower, self.name, field, preserve_default=True)
+        return state
+
+    def database_forwards(self, app_label, schema_editor, from_state, to_state):
+        if schema_editor.connection.vendor == 'microsoft':
+            # PostgreSQL's LIKE-created partitioned tables do not inherit the
+            # original table's foreign keys. Keep the shared state unchanged,
+            # but remove this physical constraint from SQL Server's base table.
+            to_state = self._without_constraint(to_state, app_label)
+        super().database_forwards(app_label, schema_editor, from_state, to_state)
+
+    def database_backwards(self, app_label, schema_editor, from_state, to_state):
+        if schema_editor.connection.vendor == 'microsoft':
+            from_state = self._without_constraint(from_state, app_label)
         super().database_forwards(app_label, schema_editor, from_state, to_state)
 
 
@@ -157,7 +187,7 @@ class Migration(migrations.Migration):
             },
             bases=('main.systemjobevent',),
         ),
-        migrations.AlterField(
+        EventParentAlterField(
             model_name='adhoccommandevent',
             name='ad_hoc_command',
             field=models.ForeignKey(
@@ -179,7 +209,7 @@ class Migration(migrations.Migration):
             name='created',
             field=models.DateTimeField(default=None, editable=False, null=True),
         ),
-        migrations.AlterField(
+        EventParentAlterField(
             model_name='inventoryupdateevent',
             name='inventory_update',
             field=models.ForeignKey(
@@ -196,7 +226,7 @@ class Migration(migrations.Migration):
             name='created',
             field=models.DateTimeField(default=None, editable=False, null=True),
         ),
-        migrations.AlterField(
+        EventParentAlterField(
             model_name='jobevent',
             name='job',
             field=models.ForeignKey(db_index=False, editable=False, null=True, on_delete=models.deletion.DO_NOTHING, related_name='job_events', to='main.Job'),
@@ -216,7 +246,7 @@ class Migration(migrations.Migration):
             name='modified',
             field=models.DateTimeField(db_index=True, default=None, editable=False),
         ),
-        migrations.AlterField(
+        EventParentAlterField(
             model_name='projectupdateevent',
             name='project_update',
             field=models.ForeignKey(
@@ -233,7 +263,7 @@ class Migration(migrations.Migration):
             name='modified',
             field=models.DateTimeField(db_index=True, default=None, editable=False),
         ),
-        migrations.AlterField(
+        EventParentAlterField(
             model_name='systemjobevent',
             name='system_job',
             field=models.ForeignKey(
