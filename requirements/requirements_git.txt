@@ -22,5 +22,5 @@ ansible-runner @ git+https://github.com/ansible/ansible-runner.git@devel
 awx-plugins-core[credentials-github-app] @ git+https://github.com/ansible/awx-plugins.git@devel
 # Temporary pin for shared bulk insertion: https://github.com/ansible/django-ansible-base/pull/1302
 # Restore @devel after the DAB PR merges, before merging this change.
-django-ansible-base[feature-flags,jwt-consumer,rbac,resource-registry,rest-filters] @ git+https://github.com/ansible/django-ansible-base@2f65e44b7ab32c46a50ab453c795f48de56c84c8
+django-ansible-base[feature-flags,jwt-consumer,rbac,resource-registry,rest-filters] @ git+https://github.com/ansible/django-ansible-base@23851156c7be188f0992a6dbca56291d8bf1fd61
 awx-plugins-interfaces @ git+https://github.com/ansible/awx_plugins.interfaces.git
