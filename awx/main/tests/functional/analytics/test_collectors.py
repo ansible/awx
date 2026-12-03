@@ -175,12 +175,12 @@ def test_copy_tables_workflow_job_node_query(sqlite_copy, workflow_job):
 
 
 @pytest.mark.django_db
+@pytest.mark.skipif(connection.vendor == 'postgresql', reason='asserts the non-PostgreSQL skip path')
 def test_copy_tables_skipped_on_non_postgresql(caplog):
     """
     COPY is PostgreSQL-only: on other vendors table exports are skipped with a warning
     rather than raising, and non-COPY collectors still gather.
     """
-    assert connection.vendor != 'postgresql'
     with tempfile.TemporaryDirectory() as tmpdir:
         with caplog.at_level('WARNING', logger='awx.main.analytics.collectors'):
             result = collectors.unified_jobs_table(now() - timedelta(hours=9), tmpdir, until=now() + timedelta(seconds=1))
