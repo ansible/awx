@@ -1,13 +1,15 @@
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
+from unittest.mock import Mock, patch
 
 import pytest
+import psycopg
 
 from django.utils.timezone import now
 from django.db import IntegrityError, connection, transaction
 
 from ansible_base.lib.utils.bulk import bulk_create_ignoring_conflicts
-from awx.main.dispatch.worker.callback import _is_unique_constraint_violation
+from awx.main.dispatch.worker.callback import CallbackBrokerWorker
 from awx.main.models import AdHocCommandEvent, InventoryUpdateEvent, JobEvent, ProjectUpdateEvent, SystemJobEvent
 from awx.main.utils.common import create_partition, table_exists
 
@@ -58,7 +60,7 @@ def test_a_new_partition_rejects_a_duplicate_event():
         JobEvent.objects.create(uuid=str(uuid4()), **fields)
         with pytest.raises(IntegrityError) as raised, transaction.atomic():
             JobEvent.objects.create(uuid=str(uuid4()), **fields)
-        assert _is_unique_constraint_violation(raised.value)  # the callback receiver drops it as already stored
+        assert isinstance(raised.value.__cause__, psycopg.errors.UniqueViolation)
         transaction.set_rollback(True)  # leave no partition or rows behind in the dev database
 
 
@@ -97,4 +99,24 @@ def test_bulk_insert_invalid_event_rolls_back_good_events():
             bulk_create_ignoring_conflicts(JobEvent, events, identity_fields=['job_id', 'counter', 'job_created'], batch_size=1)
         assert not JobEvent.objects.filter(job_id=1, job_created=start).exists()
         assert all(e.pk is None for e in events)
+        transaction.set_rollback(True)
+
+
+def test_callback_splits_bad_batch_and_skips_only_invalid_event():
+    start = datetime(2031, 1, 1, 8, tzinfo=timezone.utc)
+    fields = dict(job_id=1, job_created=start, created=start, modified=start)
+    with transaction.atomic():
+        create_partition(JobEvent._meta.db_table, start=start)
+        events = [JobEvent(uuid=str(uuid4()), counter=counter, **fields) for counter in [1, -2, 3]]
+        worker = CallbackBrokerWorker.__new__(CallbackBrokerWorker)
+        worker.subsystem_metrics = Mock()
+        with patch('awx.main.dispatch.worker.callback.logger') as logger:
+            batches = list(worker._insert_event_batches(JobEvent, events))
+        logger.error.assert_called_once()
+        assert logger.error.call_args.args[2:6] == (events[1].uuid, 'job_id', 1, -2)
+        inserted = [event for _, saved in batches if saved is not None for event in saved]
+        skipped = [event for batch, saved in batches if saved is None for event in batch]
+        assert inserted == [events[0], events[2]]
+        assert skipped == [events[1]]
+        assert sorted(JobEvent.objects.filter(job_id=1, job_created=start).values_list('counter', flat=True)) == [1, 3]
         transaction.set_rollback(True)
