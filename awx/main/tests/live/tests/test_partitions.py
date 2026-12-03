@@ -102,7 +102,7 @@ def test_bulk_insert_invalid_event_rolls_back_good_events():
         transaction.set_rollback(True)
 
 
-def test_callback_splits_bad_batch_and_skips_only_invalid_event():
+def test_callback_drops_rejected_batch():
     start = datetime(2031, 1, 1, 8, tzinfo=timezone.utc)
     fields = dict(job_id=1, job_created=start, created=start, modified=start)
     with transaction.atomic():
@@ -110,13 +110,27 @@ def test_callback_splits_bad_batch_and_skips_only_invalid_event():
         events = [JobEvent(uuid=str(uuid4()), counter=counter, **fields) for counter in [1, -2, 3]]
         worker = CallbackBrokerWorker.__new__(CallbackBrokerWorker)
         worker.subsystem_metrics = Mock()
+        worker.buff = {JobEvent: events}
         with patch('awx.main.dispatch.worker.callback.logger') as logger:
-            batches = list(worker._insert_event_batches(JobEvent, events))
-        logger.error.assert_called_once()
-        assert logger.error.call_args.args[2:6] == (events[1].uuid, 'job_id', 1, -2)
-        inserted = [event for _, saved in batches if saved is not None for event in saved]
-        skipped = [event for batch, saved in batches if saved is None for event in batch]
-        assert inserted == [events[0], events[2]]
-        assert skipped == [events[1]]
-        assert sorted(JobEvent.objects.filter(job_id=1, job_created=start).values_list('counter', flat=True)) == [1, 3]
+            worker.flush(force=True)
+        assert logger.error.call_count == len(events)
+        for call, event in zip(logger.error.call_args_list, events):
+            assert call.args[2:6] == (event.uuid, 'job_id', 1, event.counter)
+        assert worker.buff[JobEvent] == []
+        assert not JobEvent.objects.filter(job_id=1, job_created=start).exists()
+        transaction.set_rollback(True)
+
+
+def test_callback_strips_nul_before_postgres_insert():
+    start = datetime(2031, 1, 1, 9, tzinfo=timezone.utc)
+    with transaction.atomic():
+        create_partition(JobEvent._meta.db_table, start=start)
+        event = JobEvent(job_id=1, counter=1, job_created=start, created=start, stdout='before\x00after')
+        worker = CallbackBrokerWorker.__new__(CallbackBrokerWorker)
+        worker.subsystem_metrics = Mock()
+        worker.buff = {JobEvent: [event]}
+        with patch('awx.main.dispatch.worker.callback.emit_event_detail'):
+            worker.flush(force=True)
+        assert worker.buff[JobEvent] == []
+        assert JobEvent.objects.get(pk=event.pk, job_created=start).stdout == 'beforeafter'
         transaction.set_rollback(True)
