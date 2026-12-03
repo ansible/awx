@@ -44,6 +44,31 @@ class TestPreDeleteJobHostSummaries:
         _pre_delete_job_host_summaries([j.pk for j in jobs_with_summaries[:3]], logger=logger)
         logger.debug.assert_called_once()
 
+    def test_postgres_uses_raw_array_delete(self, jobs_with_summaries, monkeypatch):
+        """On PostgreSQL the historical raw DELETE is preserved verbatim:
+        chunked, with the ANY(%s) array binding and no ORM involvement."""
+        from awx.main.management.commands import cleanup_jobs
+
+        cursor = mock.MagicMock()
+        fake_connection = mock.MagicMock()
+        fake_connection.vendor = 'postgresql'
+        fake_connection.cursor.return_value.__enter__.return_value = cursor
+        monkeypatch.setattr(cleanup_jobs.connection, 'vendor', 'postgresql', raising=False)
+        monkeypatch.setattr(cleanup_jobs.connection, 'cursor', fake_connection.cursor)
+
+        job_pks = list(range(1, 1201))  # JHS_CHUNK_SIZE is 1000: two chunks
+        _pre_delete_job_host_summaries(job_pks)
+
+        assert cursor.execute.call_count == 2
+        first_sql, first_params = cursor.execute.call_args_list[0].args
+        assert first_sql == "DELETE FROM main_jobhostsummary WHERE job_id = ANY(%s)"
+        assert first_params == [list(range(1, 1001))]
+        second_sql, second_params = cursor.execute.call_args_list[1].args
+        assert second_sql == "DELETE FROM main_jobhostsummary WHERE job_id = ANY(%s)"
+        assert second_params == [list(range(1001, 1201))]
+        # the JobHostSummary table itself is untouched on this path
+        assert JobHostSummary.objects.filter(job_id__in=job_pks).exists()
+
 
 class TestDeleteMetaPreDelete:
     """Verify DeleteMeta.delete_jobs() calls _pre_delete_job_host_summaries correctly."""

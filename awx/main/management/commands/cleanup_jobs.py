@@ -57,13 +57,28 @@ def _pre_delete_job_host_summaries(job_pks, logger=None):
 
     Deleting in chunks avoids Django's cascade collector materializing all
     JHS IDs into memory at once, which can exceed PostgreSQL's 1GB alloc
-    limit when many jobs x hosts are involved. The ORM path avoids
-    vendor-specific array syntax (e.g. PostgreSQL's ANY(%s)) while keeping
-    that allocation guard.
+    limit when many jobs x hosts is involved. PostgreSQL keeps the
+    historical raw DELETE; other vendors use the ORM equivalent.
     """
     if not job_pks:
         return
 
+    if connection.vendor == 'postgresql':
+        # The historical raw path: purpose-built for PostgreSQL (the array
+        # binding and chunk size are tuned to its allocation limits), left
+        # untouched so existing behavior is exactly what it was.
+        with connection.cursor() as cursor:
+            for i in range(0, len(job_pks), JHS_CHUNK_SIZE):
+                chunk = list(job_pks[i : i + JHS_CHUNK_SIZE])
+
+                cursor.execute("DELETE FROM main_jobhostsummary WHERE job_id = ANY(%s)", [chunk])
+
+                if logger:
+                    logger.debug("Pre-deleted JobHostSummary chunk %d-%d of %d job PKs", i, i + len(chunk), len(job_pks))
+        return
+
+    # Other vendors (SQL Server) get the ORM equivalent: same chunks and
+    # logging, without the PostgreSQL-specific ANY(%s) array binding.
     for i in range(0, len(job_pks), JHS_CHUNK_SIZE):
         chunk = list(job_pks[i : i + JHS_CHUNK_SIZE])
 
