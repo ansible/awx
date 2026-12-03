@@ -4,9 +4,7 @@ import os
 import signal
 import time
 import datetime
-from collections.abc import Iterator
 from queue import Empty as QueueEmpty
-from typing import TypeVar
 
 from django.conf import settings
 from django.utils.functional import cached_property
@@ -31,8 +29,6 @@ from awx.main.tasks.system import events_processed_hook
 import awx.main.analytics.subsystem_metrics as s_metrics
 
 logger = logging.getLogger('awx.main.commands.run_callback_receiver')
-
-EventT = TypeVar('EventT', bound=JobEvent | AdHocCommandEvent | ProjectUpdateEvent | InventoryUpdateEvent | SystemJobEvent)
 
 
 def job_stats_wrapup(job_identifier, event=None):
@@ -197,38 +193,6 @@ class CallbackBrokerWorker:
 
         logger.debug('worker exiting gracefully pid:{}'.format(os.getpid()))
 
-    def _insert_event_batches(self, cls: type[EventT], events: list[EventT]) -> Iterator[tuple[list[EventT], list[EventT] | None]]:
-        """Yield each processed batch and its inserted events; None means an invalid event.
-
-        An empty inserted list means all events in that batch were duplicates.
-        Yield before attempting the next batch so flush can retire and broadcast
-        successful inserts even if a later batch raises a connection error.
-        """
-        try:
-            inserted = bulk_create_ignoring_conflicts(cls, events, identity_fields=[cls.JOB_REFERENCE, 'counter', 'job_created'])
-        except (IntegrityError, DataError, ValueError) as exc:
-            # Unique conflicts are ignored by the insert; other integrity violations
-            # still reject the batch and require isolating the invalid event.
-            self.subsystem_metrics.inc('callback_receiver_batch_events_errors', 1)
-            if len(events) > 1:
-                midpoint = len(events) // 2
-                yield from self._insert_event_batches(cls, events[:midpoint])
-                yield from self._insert_event_batches(cls, events[midpoint:])
-            else:
-                event = events[0]
-                logger.error(
-                    'Skipping invalid %s event uuid=%s %s=%s counter=%s: %s',
-                    cls.__name__,
-                    event.uuid,
-                    cls.JOB_REFERENCE,
-                    getattr(event, cls.JOB_REFERENCE),
-                    event.counter,
-                    exc,
-                )
-                yield events, None
-        else:
-            yield events, inserted
-
     def flush(self, force=False):
         now = tz_now()
         if (
@@ -239,49 +203,66 @@ class CallbackBrokerWorker:
             metrics_bulk_events_saved = 0
             metrics_events_broadcast = 0
             metrics_events_timed = 0
+            metrics_insert_db_seconds = 0
             metrics_total_job_event_processing_seconds = datetime.timedelta(seconds=0)
             for cls, events in self.buff.items():
                 if not events:
                     continue
                 logger.debug(f'{cls.__name__}.objects.bulk_create({len(events)})')
                 for e in events:
+                    if e.stdout and '\x00' in e.stdout:
+                        e.stdout = e.stdout.replace('\x00', '')
                     e.modified = now  # this can be set before created because now is set above on line 149
                     if not e.created:
                         e.created = now
                         e._created_by_receiver = True
-                metrics_duration_to_save = time.perf_counter()
-                for batch, saved_events in self._insert_event_batches(cls, events.copy()):
-                    # Retire each processed batch before attempting the next one, so a
-                    # later connection failure leaves only unprocessed events buffered.
-                    events = self.buff[cls] = events[len(batch) :]
-                    self.subsystem_metrics.inc('callback_receiver_events_in_memory', -len(batch))
-                    if saved_events is None:
-                        continue
-                    metrics_bulk_events_saved += len(saved_events)
-                    self.subsystem_metrics.inc('callback_receiver_events_insert_db', len(saved_events))
-                    inserted_ids = {id(e) for e in saved_events}
-                    duplicates = [e for e in batch if id(e) not in inserted_ids]
-                    if duplicates:
-                        self.subsystem_metrics.inc('callback_receiver_events_duplicates', len(duplicates))
-                        logger.info('Skipped %s duplicate %s events', len(duplicates), cls.__name__)
-                    for e in duplicates:
-                        # A replay must finish wrapup if the original receiver died after insertion.
-                        if e.event == e.WRAPUP_EVENT:
-                            job_stats_wrapup(getattr(e, e.JOB_REFERENCE), event=e)
-                    for e in saved_events:
-                        if not getattr(e, '_created_by_receiver', False):
-                            metrics_events_timed += 1
-                            metrics_total_job_event_processing_seconds += e.modified - e.created
-                        if not getattr(e, '_skip_websocket_message', False):
-                            metrics_events_broadcast += 1
-                            emit_event_detail(e)
-                        if e.event == e.WRAPUP_EVENT:
-                            job_stats_wrapup(getattr(e, e.JOB_REFERENCE), event=e)
-                metrics_duration_to_save = time.perf_counter() - metrics_duration_to_save
+                insert_started = time.perf_counter()
+                try:
+                    saved_events = bulk_create_ignoring_conflicts(cls, events, identity_fields=[cls.JOB_REFERENCE, 'counter', 'job_created'])
+                except (IntegrityError, DataError, ValueError) as exc:
+                    self.subsystem_metrics.inc('callback_receiver_batch_events_errors', 1)
+                    for e in events:
+                        logger.error(
+                            'Dropping %s event from rejected batch uuid=%s %s=%s counter=%s: %s',
+                            cls.__name__,
+                            e.uuid,
+                            cls.JOB_REFERENCE,
+                            getattr(e, cls.JOB_REFERENCE),
+                            e.counter,
+                            exc,
+                        )
+                    self.buff[cls] = []
+                    self.subsystem_metrics.inc('callback_receiver_events_in_memory', -len(events))
+                    continue
+                finally:
+                    metrics_insert_db_seconds += time.perf_counter() - insert_started
+
+                self.buff[cls] = []
+                self.subsystem_metrics.inc('callback_receiver_events_in_memory', -len(events))
+                metrics_bulk_events_saved += len(saved_events)
+                self.subsystem_metrics.inc('callback_receiver_events_insert_db', len(saved_events))
+                inserted_ids = {id(e) for e in saved_events}
+                duplicates = [e for e in events if id(e) not in inserted_ids]
+                if duplicates:
+                    self.subsystem_metrics.inc('callback_receiver_events_duplicates', len(duplicates))
+                    logger.info('Skipped %s duplicate %s events', len(duplicates), cls.__name__)
+                for e in duplicates:
+                    # A replay must finish wrapup if the original receiver died after insertion.
+                    if e.event == e.WRAPUP_EVENT:
+                        job_stats_wrapup(getattr(e, e.JOB_REFERENCE), event=e)
+                for e in saved_events:
+                    if not getattr(e, '_created_by_receiver', False):
+                        metrics_events_timed += 1
+                        metrics_total_job_event_processing_seconds += e.modified - e.created
+                    if not getattr(e, '_skip_websocket_message', False):
+                        metrics_events_broadcast += 1
+                        emit_event_detail(e)
+                    if e.event == e.WRAPUP_EVENT:
+                        job_stats_wrapup(getattr(e, e.JOB_REFERENCE), event=e)
             self.last_flush = time.time()
             # only update metrics if we saved events
             if metrics_bulk_events_saved > 0:
-                self.subsystem_metrics.inc('callback_receiver_events_insert_db_seconds', metrics_duration_to_save)
+                self.subsystem_metrics.inc('callback_receiver_events_insert_db_seconds', metrics_insert_db_seconds)
                 self.subsystem_metrics.observe('callback_receiver_batch_events_insert_db', metrics_bulk_events_saved)
                 self.subsystem_metrics.inc('callback_receiver_events_broadcast', metrics_events_broadcast)
                 if metrics_events_timed:
