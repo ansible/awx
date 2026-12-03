@@ -129,7 +129,7 @@ class TestCallbackBrokerWorker(TransactionTestCase):
         events = [InventoryUpdateEvent(uuid=str(uuid4()), **self.event_create_kwargs())]
         worker.buff = {InventoryUpdateEvent: events.copy()}
         with mock.patch.object(worker, 'subsystem_metrics') as metrics:
-            with mock.patch(f'awx.main.dispatch.worker.callback.bulk_insert_ignoring_conflicts', return_value=([], events)):
+            with mock.patch('awx.main.dispatch.worker.callback.bulk_insert_ignoring_conflicts', return_value=([], events)):
                 worker.flush(force=True)
         assert worker.buff.get(InventoryUpdateEvent, []) == []
         metrics.inc.assert_any_call('callback_receiver_events_duplicates', 1)
