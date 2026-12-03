@@ -50,14 +50,18 @@ def bulk_insert_ignoring_conflicts(cls, events):
         using=cls.objects.db,
         on_conflict=OnConflict.IGNORE,
     )
-    inserted_keys = {(job_id, counter): pk for pk, job_id, counter in rows}
+    # Each returned row accounts for exactly one event: keep a queue of pks per key and consume
+    # one per match, so two events with the same key in one batch cannot both count as inserted.
+    inserted_keys = {}
+    for pk, job_id, counter in rows:
+        inserted_keys.setdefault((job_id, counter), []).append(pk)
     inserted, duplicates = [], []
     for e in events:
-        pk = inserted_keys.get((getattr(e, cls.JOB_REFERENCE), e.counter))
-        if pk is None:
+        pks = inserted_keys.get((getattr(e, cls.JOB_REFERENCE), e.counter))
+        if not pks:
             duplicates.append(e)
         else:
-            e.pk = pk
+            e.pk = pks.pop(0)
             e._state.adding = False
             inserted.append(e)
     return inserted, duplicates
@@ -278,7 +282,7 @@ class CallbackBrokerWorker:
                         # special sanitization logic for postgres treatment of NUL 0x00 char
                         # This used to check the class of the exception but on the postgres3 upgrade it could appear
                         #   as either DataError or ValueError, so now lets just try if its there.
-                        if retry_count == 1 and "\x00" in (e.stdout or ''):
+                        if "\x00" in (e.stdout or ''):
                             e.stdout = e.stdout.replace("\x00", "")
                     if retry_count >= self.BATCH_RETRIES:
                         logger.error(f'Hit max retries ({retry_count}) saving {len(events)} {cls.__name__} event(s), dropping them. error: {str(exc)}')
@@ -307,8 +311,7 @@ class CallbackBrokerWorker:
                 self.subsystem_metrics.inc('callback_receiver_events_broadcast', metrics_events_broadcast)
                 self.subsystem_metrics.set(
                     'callback_receiver_event_processing_avg_seconds',
-                    metrics_total_job_event_processing_seconds.total_seconds()
-                    / (metrics_events_saved - metrics_events_missing_created),
+                    metrics_total_job_event_processing_seconds.total_seconds() / (metrics_events_saved - metrics_events_missing_created),
                 )
             if self.subsystem_metrics.should_pipe_execute() is True:
                 self.subsystem_metrics.pipe_execute()

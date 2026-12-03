@@ -117,7 +117,9 @@ class TestCallbackBrokerWorker(TransactionTestCase):
             InventoryUpdateEvent(uuid=str(uuid4()), stdout='good2', **kwargs),
         ]
         worker.buff = {InventoryUpdateEvent: events.copy()}
-        worker.flush(force=True)
+        # the database rejects the batch (e.g. a CHECK violation, which ON CONFLICT does not ignore on Postgres)
+        with mock.patch('awx.main.dispatch.worker.callback.bulk_insert_ignoring_conflicts', side_effect=ValueError('bad event')):
+            worker.flush(force=True)
         # no single-insert fallback: the bad event fails the batch, which is kept in the buffer for a retry
         assert InventoryUpdateEvent.objects.filter(uuid__in=[e.uuid for e in events]).count() == 0
         assert worker.buff == {InventoryUpdateEvent: events}
@@ -137,9 +139,10 @@ class TestCallbackBrokerWorker(TransactionTestCase):
         events = [InventoryUpdateEvent(uuid=str(uuid4()), counter=-2, **self.event_create_kwargs())]
         worker.buff = {InventoryUpdateEvent: events.copy()}
 
-        for i in range(5):
-            worker.last_flush = time.time() - 2.0
-            worker.flush()
+        with mock.patch('awx.main.dispatch.worker.callback.bulk_insert_ignoring_conflicts', side_effect=ValueError('bad event')):
+            for i in range(5):
+                worker.last_flush = time.time() - 2.0
+                worker.flush()
 
         # Could not save, should be logged, and buffer should be cleared
         assert worker.buff.get(InventoryUpdateEvent, []) == []
@@ -177,6 +180,19 @@ class TestCallbackBrokerWorker(TransactionTestCase):
 
         wrapup.assert_called_once_with(job.id, event=duplicate)
         assert worker.buff.get(JobEvent, []) == []
+
+    def test_same_key_twice_in_a_batch_is_reported_as_one_insert_and_one_duplicate(self):
+        from awx.main.dispatch.worker.callback import bulk_insert_ignoring_conflicts
+
+        kwargs = self.event_create_kwargs()
+        first = InventoryUpdateEvent(uuid=str(uuid4()), counter=1, **kwargs)
+        second = InventoryUpdateEvent(uuid=str(uuid4()), counter=1, **kwargs)
+        # the database inserted a single row for the two events sharing a key
+        rows = [(42, kwargs['inventory_update'].pk, 1)]
+        with mock.patch.object(InventoryUpdateEvent.objects, '_insert', return_value=rows):
+            inserted, duplicates = bulk_insert_ignoring_conflicts(InventoryUpdateEvent, [first, second])
+        assert inserted == [first] and first.pk == 42
+        assert duplicates == [second]
 
     def test_flush_with_empty_buffer(self):
         worker = CallbackBrokerWorker()
