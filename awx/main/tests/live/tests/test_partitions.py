@@ -6,6 +6,7 @@ import pytest
 from django.utils.timezone import now
 from django.db import IntegrityError, connection, transaction
 
+from ansible_base.lib.utils.bulk import bulk_create_ignoring_conflicts
 from awx.main.dispatch.worker.callback import _is_unique_constraint_violation
 from awx.main.models import AdHocCommandEvent, InventoryUpdateEvent, JobEvent, ProjectUpdateEvent, SystemJobEvent
 from awx.main.utils.common import create_partition, table_exists
@@ -59,3 +60,41 @@ def test_a_new_partition_rejects_a_duplicate_event():
             JobEvent.objects.create(uuid=str(uuid4()), **fields)
         assert _is_unique_constraint_violation(raised.value)  # the callback receiver drops it as already stored
         transaction.set_rollback(True)  # leave no partition or rows behind in the dev database
+
+
+@pytest.mark.parametrize('event_class', EVENT_CLASSES)
+@pytest.mark.parametrize('batch_size', [1, 100])
+def test_bulk_insert_reports_only_new_events(event_class, batch_size):
+    start = datetime(2031, 1, 1, 6, tzinfo=timezone.utc)
+    fields = {event_class.JOB_REFERENCE: 1, 'job_created': start, 'created': start, 'modified': start}
+    with transaction.atomic():
+        create_partition(event_class._meta.db_table, start=start)
+        event_class.objects.create(uuid=str(uuid4()), counter=1, **fields)
+        events = [event_class(uuid=str(uuid4()), counter=counter, **fields) for counter in [1, 2, 2, 3]]
+        events.append(event_class(uuid=str(uuid4()), counter=2, **{**fields, 'job_created': start + timedelta(minutes=1)}))
+        inserted = bulk_create_ignoring_conflicts(
+            event_class, events, identity_fields=[event_class.JOB_REFERENCE, 'counter', 'job_created'], batch_size=batch_size
+        )
+        assert [id(e) for e in inserted] == [id(events[1]), id(events[3]), id(events[4])]
+        assert all(e.pk and not e._state.adding for e in inserted)
+        assert events[0].pk is None and events[2].pk is None
+        assert (
+            bulk_create_ignoring_conflicts(
+                event_class, [event_class(counter=1, **fields)], identity_fields=[event_class.JOB_REFERENCE, 'counter', 'job_created']
+            )
+            == []
+        )
+        transaction.set_rollback(True)
+
+
+def test_bulk_insert_invalid_event_rolls_back_good_events():
+    start = datetime(2031, 1, 1, 7, tzinfo=timezone.utc)
+    fields = dict(job_id=1, job_created=start, created=start, modified=start)
+    with transaction.atomic():
+        create_partition(JobEvent._meta.db_table, start=start)
+        events = [JobEvent(counter=1, **fields), JobEvent(counter=-2, **fields)]
+        with pytest.raises(IntegrityError):
+            bulk_create_ignoring_conflicts(JobEvent, events, identity_fields=['job_id', 'counter', 'job_created'], batch_size=1)
+        assert not JobEvent.objects.filter(job_id=1, job_created=start).exists()
+        assert all(e.pk is None for e in events)
+        transaction.set_rollback(True)
