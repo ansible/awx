@@ -10,7 +10,7 @@ duplicate can never span partitions and the per-partition indexes are enough to 
 
 from django.db import migrations
 
-from ._sqlite_helper import dbawaremigrations
+from ._vendor_aware import dbawaremigrations
 
 EVENT_TABLES = (
     ('main_jobevent', 'job_id'),

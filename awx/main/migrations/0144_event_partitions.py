@@ -1,6 +1,6 @@
 from django.db import migrations, models, connection
 
-from ._sqlite_helper import dbawaremigrations
+from ._vendor_aware import dbawaremigrations
 
 
 def migrate_event_data(apps, schema_editor):

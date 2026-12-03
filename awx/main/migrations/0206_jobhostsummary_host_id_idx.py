@@ -1,6 +1,6 @@
 from django.db import migrations, models
 
-from ._sqlite_helper import dbawaremigrations
+from ._vendor_aware import dbawaremigrations
 
 
 class Migration(migrations.Migration):

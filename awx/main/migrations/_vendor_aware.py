@@ -1,3 +1,10 @@
+"""Vendor-aware migration operations: per-database SQL/code overrides.
+
+Historically the sqlite helper (hence the dbawaremigrations alias); now the
+general dispatch point — non-postgres vendors follow the sqlite branch unless
+an mssql_* override is given.
+"""
+
 from django.db import migrations
 
 

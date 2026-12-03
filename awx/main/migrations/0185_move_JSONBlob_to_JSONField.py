@@ -3,7 +3,7 @@
 import awx.main.models.notifications
 from django.db import migrations, models
 
-from ._sqlite_helper import dbawaremigrations
+from ._vendor_aware import dbawaremigrations
 
 
 class Migration(migrations.Migration):
@@ -100,7 +100,7 @@ class Migration(migrations.Migration):
                     name='deleted_actor',
                 ),
             ],
-            sqlite_sql=dbawaremigrations.RunSQL.noop,
+            sqlite_sql="ALTER TABLE main_activitystream RENAME deleted_actor TO deleted_actor_old",
             mssql_sql="EXEC sp_rename 'main_activitystream.deleted_actor', 'deleted_actor_old';",
             mssql_reverse_sql="EXEC sp_rename 'main_activitystream.deleted_actor_old', 'deleted_actor';",
         ),

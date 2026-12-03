@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 from django.db import migrations as django_migrations
 
-from awx.main.migrations import _sqlite_helper as dbawaremigrations
+from awx.main.migrations import _vendor_aware as dbawaremigrations
 
 
 def make_schema_editor(vendor):
