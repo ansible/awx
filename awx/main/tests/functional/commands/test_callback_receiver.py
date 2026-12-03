@@ -207,7 +207,7 @@ class TestCallbackBrokerWorker(TransactionTestCase):
         wrapup.assert_called_once_with(job.id, event=duplicate)
         assert worker.buff.get(JobEvent, []) == []
 
-    def test_bulk_duplicates_are_counted_and_wrap_up_without_broadcast(self):
+    def test_bulk_duplicates_leave_buffer_and_wrap_up_without_broadcast(self):
         worker = CallbackBrokerWorker()
         kwargs = dict(job=Job.objects.create(status='running'), created=tz_now())
         duplicate = JobEvent(event=JobEvent.WRAPUP_EVENT, **kwargs)
@@ -220,7 +220,6 @@ class TestCallbackBrokerWorker(TransactionTestCase):
         insert.assert_called_once_with(JobEvent, [duplicate], identity_fields=['job_id', 'counter', 'job_created'])
         wrapup.assert_called_once_with(duplicate.job_id, event=duplicate)
         broadcast.assert_not_called()
-        metrics.inc.assert_any_call('callback_receiver_events_duplicates', 1)
         metrics.inc.assert_any_call('callback_receiver_events_in_memory', -1)
         assert worker.buff[JobEvent] == []
 
@@ -236,7 +235,6 @@ class TestCallbackBrokerWorker(TransactionTestCase):
                     worker.flush(force=True)
         broadcast.assert_called_once_with(inserted)
         metrics.inc.assert_any_call('callback_receiver_events_insert_db', 1)
-        metrics.inc.assert_any_call('callback_receiver_events_duplicates', 1)
 
     def test_event_without_created_does_not_divide_by_zero(self):
         worker = CallbackBrokerWorker()

@@ -244,7 +244,6 @@ class CallbackBrokerWorker:
                 inserted_ids = {id(e) for e in saved_events}
                 duplicates = [e for e in events if id(e) not in inserted_ids]
                 if duplicates:
-                    self.subsystem_metrics.inc('callback_receiver_events_duplicates', len(duplicates))
                     logger.info('Skipped %s duplicate %s events', len(duplicates), cls.__name__)
                 for e in duplicates:
                     # A replay must finish wrapup if the original receiver died after insertion.
