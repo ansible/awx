@@ -1,11 +1,13 @@
 import pytest
 import time
+from contextlib import nullcontext
 from unittest import mock
 from uuid import uuid4
 
 import redis
 
 from django.db import IntegrityError as DjangoIntegrityError
+from django.db import connection
 from django.test import TransactionTestCase
 from django.utils.timezone import now as tz_now
 
@@ -119,7 +121,12 @@ class TestCallbackBrokerWorker(TransactionTestCase):
         ]
         worker.buff = {InventoryUpdateEvent: events.copy()}
         # SQLite ignores CHECK failures with INSERT OR IGNORE; emulate PostgreSQL rejecting the batch.
-        with mock.patch('awx.main.dispatch.worker.callback.bulk_create_ignoring_conflicts', side_effect=DjangoIntegrityError('bad counter')):
+        batch_failure = (
+            mock.patch('awx.main.dispatch.worker.callback.bulk_create_ignoring_conflicts', side_effect=DjangoIntegrityError('bad counter'))
+            if connection.vendor == 'sqlite'
+            else nullcontext()
+        )
+        with batch_failure:
             worker.flush(force=True)
         assert InventoryUpdateEvent.objects.filter(uuid=events[0].uuid).count() == 1
         assert InventoryUpdateEvent.objects.filter(uuid=events[1].uuid).count() == 0
