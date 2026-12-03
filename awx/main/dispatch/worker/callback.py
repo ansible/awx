@@ -4,7 +4,9 @@ import os
 import signal
 import time
 import datetime
+from collections.abc import Iterator
 from queue import Empty as QueueEmpty
+from typing import TypeVar
 
 from django.conf import settings
 from django.utils.functional import cached_property
@@ -29,6 +31,8 @@ from awx.main.tasks.system import events_processed_hook
 import awx.main.analytics.subsystem_metrics as s_metrics
 
 logger = logging.getLogger('awx.main.commands.run_callback_receiver')
+
+EventT = TypeVar('EventT', bound=JobEvent | AdHocCommandEvent | ProjectUpdateEvent | InventoryUpdateEvent | SystemJobEvent)
 
 
 def job_stats_wrapup(job_identifier, event=None):
@@ -193,11 +197,18 @@ class CallbackBrokerWorker:
 
         logger.debug('worker exiting gracefully pid:{}'.format(os.getpid()))
 
-    def _insert_event_batches(self, cls, events):
-        """Split rejected batches, yielding accepted batches or an isolated bad event."""
+    def _insert_event_batches(self, cls: type[EventT], events: list[EventT]) -> Iterator[tuple[list[EventT], list[EventT] | None]]:
+        """Yield each processed batch and its inserted events; None means an invalid event.
+
+        An empty inserted list means all events in that batch were duplicates.
+        Yield before attempting the next batch so flush can retire and broadcast
+        successful inserts even if a later batch raises a connection error.
+        """
         try:
             inserted = bulk_create_ignoring_conflicts(cls, events, identity_fields=[cls.JOB_REFERENCE, 'counter', 'job_created'])
         except (IntegrityError, DataError, ValueError) as exc:
+            # Unique conflicts are ignored by the insert; other integrity violations
+            # still reject the batch and require isolating the invalid event.
             self.subsystem_metrics.inc('callback_receiver_batch_events_errors', 1)
             if len(events) > 1:
                 midpoint = len(events) // 2
