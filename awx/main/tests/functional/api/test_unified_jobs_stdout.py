@@ -26,6 +26,7 @@ from awx.main.models import (
     SystemJob,
     SystemJobEvent,
 )
+from awx.main.models.unified_jobs import StdoutMaxBytesExceeded
 
 
 def _mk_project_update(created=None):
@@ -172,6 +173,27 @@ def test_text_stdout_with_max_stdout(sqlite_copy, get, admin):
             actual=total_bytes, max=settings.STDOUT_MAX_BYTES_DISPLAY
         )
     )
+
+
+@pytest.mark.django_db
+def test_stdout_length_aggregate_sums_character_counts(settings):
+    # The max-bytes guard sums stdout lengths in the database; an empty-string
+    # row must count as 0 and must not make the whole SUM NULL. The guard raises
+    # before any postgres-specific COPY, so the reported total is observable on
+    # every backend.
+    settings.STDOUT_MAX_BYTES_DISPLAY = 20
+    created = tz_now()
+    job = SystemJob(created=created)
+    job.save()
+    for line, text in enumerate(['abcd', '', 'h\u00e9llo', 'X' * 12]):  # 4 + 0 + 5 + 12 characters
+        SystemJobEvent(system_job=job, stdout=text, start_line=line, job_created=created).save()
+
+    # the legacy column is not present on every backend; this test is about the event aggregate
+    with mock.patch.object(SystemJob, 'result_stdout_text', new_callable=mock.PropertyMock, return_value=''):
+        with pytest.raises(StdoutMaxBytesExceeded) as exc_info:
+            job.result_stdout_raw_handle(enforce_max_bytes=True)
+    assert exc_info.value.total == 21
+    assert exc_info.value.supported == 20
 
 
 @pytest.mark.django_db
