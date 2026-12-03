@@ -402,9 +402,9 @@ def _copy_table(table, query, path):
     if connection.vendor != 'postgresql':
         # Tech preview: these exports stream through PostgreSQL's COPY
         # protocol with PostgreSQL-specific SQL (jsonb casts, jsonb_to_record).
-        # SQL Server skips them for now; a later phase restores the exports by
-        # rewriting the queries as portable ORM/SQL statements instead of
-        # relying on the COPY protocol.
+        # SQL Server skips them for now; Phase 3 of the SQL Server work
+        # (event storage) restores the exports by rewriting the queries as
+        # portable ORM/SQL statements instead of relying on the COPY protocol.
         logger.warning("analytics table export %s skipped: COPY requires PostgreSQL (vendor=%s)", table, connection.vendor)
         return []
     file_path = os.path.join(path, table + '_table.csv')
