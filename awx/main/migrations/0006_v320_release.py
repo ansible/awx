@@ -366,7 +366,7 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name='host',
             name='insights_system_id',
-            field=models.TextField(default=None, help_text='Red Hat Insights host unique identifier.', null=True, db_index=True, blank=True),
+            field=models.TextField(default=None, help_text='Red Hat Insights host unique identifier.', null=True, blank=True),
         ),
         migrations.AddField(
             model_name='inventory',
