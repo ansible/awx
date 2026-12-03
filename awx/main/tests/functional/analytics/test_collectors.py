@@ -97,7 +97,7 @@ def sqlite_copy(request, mocker):
 
 
 @pytest.mark.django_db
-@pytest.mark.skipif(connection.vendor != 'sqlite3', reason='mocks SQLiteCursorWrapper.copy; only meaningful on the sqlite test backend')
+@pytest.mark.skipif(connection.vendor != 'sqlite', reason='mocks SQLiteCursorWrapper.copy; only meaningful on the sqlite test backend')
 def test_copy_tables_unified_job_query(sqlite_copy, project, inventory, job_template):
     """
     Ensure that various unified job types are in the output of the query.
@@ -152,7 +152,7 @@ def workflow_job(states=["new", "new", "new", "new", "new"]):
 
 
 @pytest.mark.django_db
-@pytest.mark.skipif(connection.vendor != 'sqlite3', reason='mocks SQLiteCursorWrapper.copy; only meaningful on the sqlite test backend')
+@pytest.mark.skipif(connection.vendor != 'sqlite', reason='mocks SQLiteCursorWrapper.copy; only meaningful on the sqlite test backend')
 def test_copy_tables_workflow_job_node_query(sqlite_copy, workflow_job):
     time_start = now() - timedelta(hours=9)
 
