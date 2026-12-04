@@ -84,3 +84,99 @@ def test_lock_released_when_provisioning_fails(monkeypatch):
         provision_service_broker(stdout=None)
 
     release.assert_called_once_with(fake)
+
+
+def make_cursor(fetchone_results):
+    """A cursor mock whose fetchone pops from a list of canned results."""
+    cursor = mock.MagicMock()
+    cursor.fetchone.side_effect = list(fetchone_results)
+    return cursor
+
+
+def make_mssql_connection(cursor):
+    """A vendor-mocked connection whose cursor() yields the given cursor."""
+    connection = mock.MagicMock()
+    connection.vendor = "microsoft"
+    connection.settings_dict = {"NAME": "awx_test"}
+    connection.ops.quote_name = lambda name: f"[{name}]"
+    connection.cursor.return_value.__enter__.return_value = cursor
+    return connection
+
+
+@requires_sqlserver_broker
+def test_apply_database_settings_only_alters_when_missing():
+    """ENABLE_BROKER and READ_COMMITTED_SNAPSHOT run only when the precheck
+    finds them missing — the ALTERs need exclusive access and kill sessions."""
+    from awx.main.management.commands.setup_service_broker import _apply_database_settings
+
+    cursor = make_cursor([(0, 0)])
+    connection = make_mssql_connection(cursor)
+    _apply_database_settings(connection)
+    executed = [c.args[0] for c in cursor.execute.call_args_list]
+    assert len(executed) == 3  # precheck + both ALTERs
+    assert "ENABLE_BROKER" in executed[1]
+    assert "READ_COMMITTED_SNAPSHOT" in executed[2]
+
+    cursor = make_cursor([(1, 1)])
+    connection = make_mssql_connection(cursor)
+    _apply_database_settings(connection)
+    executed = [c.args[0] for c in cursor.execute.call_args_list]
+    assert len(executed) == 1  # precheck only
+
+
+@requires_sqlserver_broker
+def test_acquire_lock_accepts_granted_after_wait():
+    """sp_getapplock returns 0 (granted) or 1 (granted after waiting) — both
+    success; only negative results raise."""
+    from awx.main.management.commands.setup_service_broker import _acquire_provisioning_lock
+
+    for result in (0, 1):
+        cursor = make_cursor([(result,)])
+        connection = make_mssql_connection(cursor)
+        _acquire_provisioning_lock(connection)  # does not raise
+
+    cursor = make_cursor([(-2,)])
+    connection = make_mssql_connection(cursor)
+    with pytest.raises(RuntimeError, match="sp_getapplock result -2"):
+        _acquire_provisioning_lock(connection)
+
+
+@requires_sqlserver_broker
+def test_release_lock_never_raises():
+    from awx.main.management.commands.setup_service_broker import _release_provisioning_lock
+
+    cursor = make_cursor([])
+    connection = make_mssql_connection(cursor)
+    cursor.execute.side_effect = Exception("release failed")
+    _release_provisioning_lock(connection)  # logs, does not raise
+
+
+@requires_sqlserver_broker
+def test_grant_role_skips_sysadmin_and_dbo():
+    from awx.main.management.commands.setup_service_broker import _grant_dispatcherd_runtime_role
+
+    # sysadmin session: no membership query, no grant
+    cursor = make_cursor([("dbo", 1)])
+    connection = make_mssql_connection(cursor)
+    _grant_dispatcherd_runtime_role(connection)
+    assert cursor.execute.call_count == 1  # the principal query only
+
+    # non-sysadmin, but the dbo user: skipped before the membership query
+    cursor = make_cursor([("dbo", 0)])
+    connection = make_mssql_connection(cursor)
+    _grant_dispatcherd_runtime_role(connection)
+    assert cursor.execute.call_count == 1
+
+    # regular principal, not yet a member: grant runs
+    cursor = make_cursor([("awx_user", 0), None])
+    connection = make_mssql_connection(cursor)
+    _grant_dispatcherd_runtime_role(connection)
+    executed = [c.args[0] if c.args else c.kwargs for c in cursor.execute.call_args_list]
+    assert any("ADD MEMBER" in str(sql) for sql in executed)
+
+    # regular principal, already a member: no grant
+    cursor = make_cursor([("awx_user", 0), ("member_row",)])
+    connection = make_mssql_connection(cursor)
+    _grant_dispatcherd_runtime_role(connection)
+    executed = [str(c.args) for c in cursor.execute.call_args_list]
+    assert not any("ADD MEMBER" in sql for sql in executed)
