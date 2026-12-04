@@ -7,7 +7,7 @@ requirements_git="$(readlink -f ./requirements_git.txt)"
 requirements_dev="$(readlink -f ./requirements_dev.txt)"
 requirements_mssql_in="$(readlink -f ./requirements_mssql.in)"
 requirements_mssql_txt="$(readlink -f ./requirements_mssql.txt)"
-pip_compile="pip-compile --no-header --quiet -r --allow-unsafe"
+pip_compile="uv pip compile --no-header --quiet --allow-unsafe --no-strip-extras"
 sanitize_git="1"
 extra_compile_args=""
 layer_drops=""
@@ -20,14 +20,6 @@ _cleanup() {
 
 generate_requirements() {
   local input_reqs="$1"
-  venv="$(pwd)/venv"
-  echo "$venv"
-  /usr/bin/python3.12 -m venv "${venv}"
-  # shellcheck disable=SC1090
-  source "${venv}/bin/activate"
-
-  # pip version must match the version used in AWX venv (see README.md UPGRADE BLOCKERs)
-  "${venv}/bin/python3" -m pip install -U 'pip==25.3' pip-tools
 
   ${pip_compile} ${extra_compile_args} ${input_reqs} --output-file requirements.txt
   if [[ -n "${layer_drops}" ]] ; then
@@ -102,8 +94,8 @@ main() {
   esac
 
   if [[ "$NEEDS_HELP" == "1" ]] ; then
-    echo "This script generates requirements.txt from requirements.in and requirements_git.in"
-    echo "It should be run from within the awx container"
+    echo "This script generates requirements.txt from requirements.in and requirements_git.txt"
+    echo "It should be run from within the awx container (which must have uv installed)"
     echo ""
     echo "Usage: $0 [run|upgrade|dev|mssql]"
     echo ""
