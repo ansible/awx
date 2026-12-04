@@ -69,11 +69,10 @@ def test_receiver_skips_non_default_alias():
     provision.assert_not_called()
 
 
-def test_receiver_propagates_provisioning_failure():
+@mock.patch("awx.main.signals_service_broker.provision_service_broker", side_effect=RuntimeError("provisioning failed"))
+def test_receiver_propagates_provisioning_failure(provision):
     """A provisioning failure fails migrate — the migration failure contract."""
     from awx.main.signals_service_broker import setup_service_broker
 
-    exc = RuntimeError("provisioning failed")
-    patch = mock.patch("awx.main.signals_service_broker.provision_service_broker", side_effect=exc)
-    with patch, pytest.raises(RuntimeError, match="provisioning failed"):
+    with pytest.raises(RuntimeError, match="provisioning failed"):
         setup_service_broker(**_signal_kwargs())
