@@ -20,5 +20,7 @@
 certifi @ git+https://github.com/ansible/system-certifi.git@devel
 ansible-runner @ git+https://github.com/ansible/ansible-runner.git@devel
 awx-plugins-core[credentials-github-app] @ git+https://github.com/ansible/awx-plugins.git@devel
-django-ansible-base[feature-flags,jwt-consumer,rbac,resource-registry,rest-filters] @ git+https://github.com/ansible/django-ansible-base@devel
+# Temporary pin for shared bulk insertion: https://github.com/ansible/django-ansible-base/pull/1302
+# Restore @devel after the DAB PR merges, before merging this change.
+django-ansible-base[feature-flags,jwt-consumer,rbac,resource-registry,rest-filters] @ git+https://github.com/ansible/django-ansible-base@85ce9d29f3851ae4fa0efc7a0e36fe6495abc567
 awx-plugins-interfaces @ git+https://github.com/ansible/awx_plugins.interfaces.git
