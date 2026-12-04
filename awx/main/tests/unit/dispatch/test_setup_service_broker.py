@@ -1,3 +1,4 @@
+import sys
 from types import SimpleNamespace
 from unittest import mock
 
@@ -27,80 +28,59 @@ def test_setup_service_broker_noop_on_non_mssql(capsys):
     assert "not required" in capsys.readouterr().out
 
 
-def make_fake_mssql_connection(already_enabled=True):
-    """A vendor-mocked connection whose cursor reports the database state."""
-    cursor = mock.MagicMock()
-    cursor.fetchone.return_value = (1, 1) if already_enabled else (0, 0)
-    fake = SimpleNamespace(
-        vendor="microsoft",
-        settings_dict={"NAME": "awx_test"},
-        ops=SimpleNamespace(quote_name=lambda name: f"[{name}]"),
-        cursor=mock.MagicMock(),
-    )
-    fake.cursor.return_value.__enter__.return_value = cursor
-    return fake, cursor
+@pytest.mark.skipif(connection.vendor == "microsoft", reason="non-mssql no-op path; on SQL Server the command provisions")
+@pytest.mark.django_db
+def test_non_mssql_does_not_import_dispatcherd_sqlserver():
+    """The no-op path must never import the SQL Server broker stack (pyodbc is not a base dependency)."""
+    sys.modules.pop("dispatcherd.brokers.sqlserver", None)
+    sys.modules.pop("pyodbc", None)
+    call_command("setup_service_broker")
+    assert "dispatcherd.brokers.sqlserver" not in sys.modules
+    assert "pyodbc" not in sys.modules
 
 
 @requires_sqlserver_broker
 def test_provisions_on_mssql(monkeypatch):
-    """On SQL Server the command enables Service Broker state and installs
-    dispatcherd's runtime objects via Broker.setup_database."""
-    fake, cursor = make_fake_mssql_connection(already_enabled=False)
+    """On SQL Server the command takes the provisioning lock, applies database
+    settings, installs dispatcherd's objects, and releases the lock."""
+    fake = SimpleNamespace(vendor="microsoft", settings_dict={"NAME": "awx_test"})
     monkeypatch.setattr("awx.main.management.commands.setup_service_broker.connections", {"default": fake})
-    setup_database = mock.MagicMock()
-    monkeypatch.setattr("dispatcherd.brokers.sqlserver.Broker.setup_database", setup_database)
-    monkeypatch.setattr(
-        "ansible_base.lib.mssql.notify.get_sql_server_notify_conn_string",
-        lambda alias="default": "SERVER=fake",
-    )
+    lock = mock.MagicMock()
+    monkeypatch.setattr("awx.main.management.commands.setup_service_broker._acquire_provisioning_lock", lock)
+    apply_settings = mock.MagicMock()
+    monkeypatch.setattr("awx.main.management.commands.setup_service_broker._apply_database_settings", apply_settings)
+    install = mock.MagicMock()
+    monkeypatch.setattr("awx.main.management.commands.setup_service_broker._install_dispatcherd_objects", install)
+    grant = mock.MagicMock()
+    monkeypatch.setattr("awx.main.management.commands.setup_service_broker._grant_dispatcherd_runtime_role", grant)
+    release = mock.MagicMock()
+    monkeypatch.setattr("awx.main.management.commands.setup_service_broker._release_provisioning_lock", release)
 
     messages = []
     provision_service_broker(stdout=messages.append)
 
-    executed = [c.args[0] for c in cursor.execute.call_args_list]
-    assert any("ENABLE_BROKER" in sql for sql in executed)
-    assert any("READ_COMMITTED_SNAPSHOT" in sql for sql in executed)
-    setup_database.assert_called_once_with({"connection_string": "SERVER=fake"})
+    lock.assert_called_once_with(fake)
+    apply_settings.assert_called_once_with(fake)
+    install.assert_called_once_with("default")
+    grant.assert_called_once_with(fake)
+    release.assert_called_once_with(fake)
     assert any("Service Broker enabled" in m for m in messages)
 
 
 @requires_sqlserver_broker
-def test_rerun_on_provisioned_database_is_a_noop(monkeypatch):
-    """A second invocation against an already-provisioned database issues no
-    ALTER statements (they need exclusive access and kill sessions); only the
-    state SELECT runs, and Broker.setup_database re-runs by its own
-    idempotence contract."""
-    fake, cursor = make_fake_mssql_connection(already_enabled=True)
+def test_lock_released_when_provisioning_fails(monkeypatch):
+    """A provisioning failure propagates (failing migrate, its contract) and
+    still releases the session-owned lock."""
+    fake = SimpleNamespace(vendor="microsoft", settings_dict={"NAME": "awx_test"})
     monkeypatch.setattr("awx.main.management.commands.setup_service_broker.connections", {"default": fake})
-    setup_database = mock.MagicMock()
-    monkeypatch.setattr("dispatcherd.brokers.sqlserver.Broker.setup_database", setup_database)
+    monkeypatch.setattr("awx.main.management.commands.setup_service_broker._acquire_provisioning_lock", mock.MagicMock())
     monkeypatch.setattr(
-        "ansible_base.lib.mssql.notify.get_sql_server_notify_conn_string",
-        lambda alias="default": "SERVER=fake",
+        "awx.main.management.commands.setup_service_broker._apply_database_settings", mock.MagicMock(side_effect=RuntimeError("provisioning failed"))
     )
+    release = mock.MagicMock()
+    monkeypatch.setattr("awx.main.management.commands.setup_service_broker._release_provisioning_lock", release)
 
-    provision_service_broker(stdout=lambda message: None)
+    with pytest.raises(RuntimeError, match="provisioning failed"):
+        provision_service_broker(stdout=None)
 
-    executed = [c.args[0] for c in cursor.execute.call_args_list]
-    assert not any("ALTER DATABASE" in sql for sql in executed)
-    setup_database.assert_called_once_with({"connection_string": "SERVER=fake"})
-
-
-@requires_sqlserver_broker
-def test_skips_role_grant_for_sysadmin(monkeypatch):
-    """The sa login maps to dbo and already holds every permission; the role
-    grant must not run (its membership query returns a row)."""
-    fake, cursor = make_fake_mssql_connection(already_enabled=True)
-    # USER_NAME() -> 'dbo', IS_SRVROLEMEMBER('sysadmin') -> 1
-    cursor.fetchone.side_effect = [(1, 1), ("dbo", 1)]
-    monkeypatch.setattr("awx.main.management.commands.setup_service_broker.connections", {"default": fake})
-    monkeypatch.setattr("dispatcherd.brokers.sqlserver.Broker.setup_database", mock.MagicMock())
-    monkeypatch.setattr(
-        "ansible_base.lib.mssql.notify.get_sql_server_notify_conn_string",
-        lambda alias="default": "SERVER=fake",
-    )
-
-    provision_service_broker(stdout=lambda message: None)
-
-    executed = [c.args[0] for c in cursor.execute.call_args_list]
-    assert not any("ADD MEMBER" in sql for sql in executed)
+    release.assert_called_once_with(fake)

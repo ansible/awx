@@ -1,4 +1,5 @@
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 from django.conf import settings as django_settings
@@ -96,3 +97,25 @@ def test_pyodbc_connection_from_config_rejects_non_mssql(monkeypatch):
     monkeypatch.setattr(connections["default"], "vendor", "postgresql", raising=False)
     with pytest.raises(TypeError, match="requires mssql-django"):
         pyodbc_connection_from_config()
+
+
+def test_apps_ready_uses_real_broker_on_mssql(monkeypatch):
+    """microsoft joins postgresql in getting the real broker at app startup;
+    sqlite (and other vendors) keep the mock so tests never publish for real."""
+    import awx.main.apps as apps_module
+
+    seen = {}
+
+    def fake_get_dispatcherd_config(**kwargs):
+        seen.update(kwargs)
+        return {"version": 2}
+
+    monkeypatch.setattr("awx.main.dispatch.config.get_dispatcherd_config", fake_get_dispatcherd_config)
+    monkeypatch.setattr(apps_module, "dispatcher_setup", lambda config: None)
+
+    for vendor, expect_mock in (("microsoft", False), ("postgresql", False), ("sqlite", True)):
+        seen.clear()
+        monkeypatch.setattr(apps_module, "connection", SimpleNamespace(vendor=vendor))
+        apps_module.MainConfig.configure_dispatcherd(apps_module.MainConfig)
+        # the real-broker path passes no kwargs; the mock path passes mock_publish=True
+        assert seen == ({"mock_publish": True} if expect_mock else {}), f"vendor={vendor}"

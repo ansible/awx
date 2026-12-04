@@ -41,10 +41,23 @@ def pyodbc_connection_from_config(using: str = "default", **kwargs) -> "pyodbc.C
     database.validate_thread_sharing()
     database.ensure_connection()
     database.validate_no_broken_transaction()
-    import pyodbc
+    # mssql-django may be configured with either driver; both are DB-API
+    # connections Django owns, which is what transactional publishing needs.
+    accepted = ()
+    try:
+        import pyodbc
 
-    if not isinstance(database.connection, pyodbc.Connection):
-        raise TypeError("sql_server publishing requires mssql-django with its pyodbc driver")
+        accepted = accepted + (pyodbc.Connection,)
+    except ImportError:  # pragma: no cover - pyodbc absent on PG-only envs
+        pass
+    try:
+        from mssql_python import Connection as MssqlPythonConnection
+
+        accepted = accepted + (MssqlPythonConnection,)
+    except ImportError:  # pragma: no cover - mssql_python absent on PG-only envs
+        pass
+    if not isinstance(database.connection, accepted):
+        raise TypeError("sql_server publishing requires mssql-django with its pyodbc or mssql_python driver")
     return database.connection
 
 
