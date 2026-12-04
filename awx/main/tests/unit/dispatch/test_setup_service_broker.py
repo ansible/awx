@@ -39,7 +39,6 @@ def test_non_mssql_does_not_import_dispatcherd_sqlserver():
     assert "pyodbc" not in sys.modules
 
 
-@requires_sqlserver_broker
 def test_provisions_on_mssql(monkeypatch):
     """On SQL Server the command takes the provisioning lock, applies database
     settings, installs dispatcherd's objects, and releases the lock."""
@@ -67,7 +66,6 @@ def test_provisions_on_mssql(monkeypatch):
     assert any("Service Broker enabled" in m for m in messages)
 
 
-@requires_sqlserver_broker
 def test_lock_released_when_provisioning_fails(monkeypatch):
     """A provisioning failure propagates (failing migrate, its contract) and
     still releases the session-owned lock."""
@@ -103,7 +101,6 @@ def make_mssql_connection(cursor):
     return connection
 
 
-@requires_sqlserver_broker
 def test_apply_database_settings_only_alters_when_missing():
     """ENABLE_BROKER and READ_COMMITTED_SNAPSHOT run only when the precheck
     finds them missing — the ALTERs need exclusive access and kill sessions."""
@@ -124,7 +121,6 @@ def test_apply_database_settings_only_alters_when_missing():
     assert len(executed) == 1  # precheck only
 
 
-@requires_sqlserver_broker
 def test_acquire_lock_accepts_granted_after_wait():
     """sp_getapplock returns 0 (granted) or 1 (granted after waiting) — both
     success; only negative results raise."""
@@ -141,7 +137,6 @@ def test_acquire_lock_accepts_granted_after_wait():
         _acquire_provisioning_lock(connection)
 
 
-@requires_sqlserver_broker
 def test_release_lock_never_raises():
     from awx.main.management.commands.setup_service_broker import _release_provisioning_lock
 
@@ -151,7 +146,6 @@ def test_release_lock_never_raises():
     _release_provisioning_lock(connection)  # logs, does not raise
 
 
-@requires_sqlserver_broker
 def test_grant_role_skips_sysadmin_and_dbo():
     from awx.main.management.commands.setup_service_broker import _grant_dispatcherd_runtime_role
 
@@ -180,3 +174,22 @@ def test_grant_role_skips_sysadmin_and_dbo():
     _grant_dispatcherd_runtime_role(connection)
     executed = [str(c.args) for c in cursor.execute.call_args_list]
     assert not any("ADD MEMBER" in sql for sql in executed)
+
+
+def test_install_dispatcherd_objects_passes_connection_string(monkeypatch):
+    """_install_dispatcherd_objects hands the broker the rendered ODBC
+    connection string for the requested alias."""
+    import awx.main.management.commands.setup_service_broker as cmd
+
+    fake_broker = mock.MagicMock()
+    fake_module = mock.MagicMock()
+    fake_module.Broker = fake_broker
+    monkeypatch.setitem(sys.modules, "dispatcherd.brokers.sqlserver", fake_module)
+    monkeypatch.setattr(
+        "ansible_base.lib.mssql.notify.get_sql_server_notify_conn_string",
+        lambda alias="default": f"SERVER=fake,{alias}",
+    )
+
+    cmd._install_dispatcherd_objects("other")
+
+    fake_broker.setup_database.assert_called_once_with({"connection_string": "SERVER=fake,other"})
