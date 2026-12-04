@@ -1,0 +1,16 @@
+title: Advertise the survey spec request body on survey_spec POST operations
+type:
+  - changed
+breaking: false
+summary: >-
+  The POST operations for /api/v2/job_templates/{id}/survey_spec/ and
+  /api/v2/workflow_job_templates/{id}/survey_spec/ now declare an
+  application/json request body describing the survey document (name,
+  description, and the spec array of questions with their types, variables,
+  and validation-relevant fields). Previously these operations advertised no
+  request body because the views use EmptySerializer and validate the payload
+  by hand, which left generated clients and MCP tooling unable to submit
+  survey questions. The runtime behavior of the endpoints is unchanged.
+endpoint:
+  - /api/v2/job_templates/{id}/survey_spec/
+  - /api/v2/workflow_job_templates/{id}/survey_spec/
