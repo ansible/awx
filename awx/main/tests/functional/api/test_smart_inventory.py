@@ -3,7 +3,7 @@ import json
 import pytest
 
 from awx.api.versioning import reverse
-from awx.main.models import Organization, Host, Group, Inventory
+from awx.main.models import Organization, Host, Group, Inventory, SmartInventoryMembership
 
 
 @pytest.fixture
@@ -189,3 +189,38 @@ def test_host_filter_ansible_facts_exact(post, admin_user, smart_inv_org):
         user=admin_user,
         expect=201,
     )
+
+
+@pytest.mark.django_db
+def test_smart_inventory_hosts_deduped_by_name(get, admin_user, smart_inv_org):
+    inv1 = Inventory.objects.create(name="dedupe-inv-1", organization=smart_inv_org)
+    inv2 = Inventory.objects.create(name="dedupe-inv-2", organization=smart_inv_org)
+    for name in ("zeta-host", "dup-host", "alpha-host"):
+        Host.objects.create(name=name, inventory=inv1)
+    for name in ("dup-host", "mid-host"):
+        Host.objects.create(name=name, inventory=inv2)
+    smart_inv = Inventory.objects.create(name="dedupe-smart", kind='smart', organization=smart_inv_org, host_filter='name__icontains=host')
+
+    resp = get(reverse('api:inventory_hosts_list', kwargs={'pk': smart_inv.pk}), admin_user, expect=200)
+
+    names = [h['name'] for h in resp.data['results']]
+    assert names.count('dup-host') == 1
+    assert names == ['alpha-host', 'dup-host', 'mid-host', 'zeta-host']
+
+
+@pytest.mark.django_db
+def test_membership_bulk_create_ignore_conflicts_mixed_batch(smart_inv_source, smart_inv_org):
+    smart_inv = Inventory.objects.create(name="smart-inv", kind='smart', organization=smart_inv_org, host_filter='name=hostA')
+    host_a, host_b, host_dup = (smart_inv_source.hosts.get(name=n) for n in ('hostA', 'hostB', 'hostDup'))
+    existing_pk = SmartInventoryMembership.objects.create(inventory=smart_inv, host=host_a).pk
+
+    SmartInventoryMembership.objects.bulk_create(
+        [SmartInventoryMembership(inventory=smart_inv, host=h) for h in (host_a, host_b, host_dup)],
+        ignore_conflicts=True,
+    )
+
+    members = SmartInventoryMembership.objects.filter(inventory=smart_inv)
+    assert sorted(members.values_list('host__name', flat=True)) == ['hostA', 'hostB', 'hostDup']
+    assert members.count() == 3
+    # the pre-existing row survived in place (not deleted and re-inserted)
+    assert members.get(host=host_a).pk == existing_pk
