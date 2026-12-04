@@ -946,7 +946,7 @@ class AWXReceptorJob:
                     signal_state.raise_exception = True
                     # address race condition where SIGTERM was issued after this dispatcher task started
                     if signal_callback():
-                        raise SignalExit()
+                        signal_state.raise_if_needed()
                     res = self._await_processor(processor_future, work, reader, resultsock)
                 except SignalExit:
                     res = self._on_signal_exit(work, resultsock, resultfile)
