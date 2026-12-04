@@ -1,6 +1,6 @@
 from django.db import migrations
 
-from ._sqlite_helper import dbawaremigrations
+from ._vendor_aware import dbawaremigrations
 
 CREATE_FUNCTIONS_SQL = """
     CREATE OR REPLACE FUNCTION metrics_utility_parse_yaml_field(

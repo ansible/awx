@@ -22,7 +22,7 @@ DATABASES = {
         "ENGINE": "ansible_base.backends.mssql",
         "HOST": os.getenv("AWX_TEST_DB_HOST", "127.0.0.1"),
         "PORT": int(os.getenv("AWX_TEST_DB_PORT", "14433")),
-        "NAME": "master",
+        "NAME": os.getenv("AWX_TEST_DB_NAME", "master"),
         "USER": "sa",
         "PASSWORD": os.getenv("MSSQL_SA_PASSWORD", "YourStrong!Passw0rd"),
         "OPTIONS": _MSSQL_OPTIONS,
