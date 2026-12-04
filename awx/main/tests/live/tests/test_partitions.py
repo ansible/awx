@@ -102,7 +102,7 @@ def test_bulk_insert_invalid_event_rolls_back_good_events():
         transaction.set_rollback(True)
 
 
-def test_callback_drops_rejected_batch():
+def test_callback_isolates_rejected_events():
     start = datetime(2031, 1, 1, 8, tzinfo=timezone.utc)
     fields = dict(job_id=1, job_created=start, created=start, modified=start)
     with transaction.atomic():
@@ -111,26 +111,45 @@ def test_callback_drops_rejected_batch():
         worker = CallbackBrokerWorker.__new__(CallbackBrokerWorker)
         worker.subsystem_metrics = Mock()
         worker.buff = {JobEvent: events}
-        with patch('awx.main.dispatch.worker.callback.logger') as logger:
+        with patch('awx.main.dispatch.worker.callback.logger') as logger, patch('awx.main.dispatch.worker.callback.emit_event_detail'):
             worker.flush(force=True)
-        assert logger.error.call_count == len(events)
-        for call, event in zip(logger.error.call_args_list, events):
-            assert call.args[2:6] == (event.uuid, 'job_id', 1, event.counter)
+            assert worker.buff[JobEvent] == [events[1]]
+            assert events[1]._retry_count == 1
+            assert list(JobEvent.objects.filter(job_id=1, job_created=start).order_by('counter').values_list('counter', flat=True)) == [1, 3]
+            worker.flush(force=True)
+            worker.flush(force=True)
+        logger.error.assert_called_once()
+        assert logger.error.call_args.args[2:6] == (events[1].uuid, 'job_id', 1, -2)
         assert worker.buff[JobEvent] == []
-        assert not JobEvent.objects.filter(job_id=1, job_created=start).exists()
         transaction.set_rollback(True)
 
 
-def test_callback_strips_nul_before_postgres_insert():
+@pytest.mark.parametrize('field', ['stdout', 'task', 'play', 'playbook', 'role'])
+def test_callback_recovers_after_postgres_nul_rejection(field):
     start = datetime(2031, 1, 1, 9, tzinfo=timezone.utc)
     with transaction.atomic():
         create_partition(JobEvent._meta.db_table, start=start)
-        event = JobEvent(job_id=1, counter=1, job_created=start, created=start, stdout='before\x00after')
+        fields = dict(job_id=1, job_created=start, created=start)
+        bad = JobEvent(counter=1, uuid=str(uuid4()), **fields, **{field: 'before\x00after'})
+        good = JobEvent(counter=2, uuid=str(uuid4()), event_data={'res': {'value': 'json\x00value'}}, **fields)
         worker = CallbackBrokerWorker.__new__(CallbackBrokerWorker)
         worker.subsystem_metrics = Mock()
-        worker.buff = {JobEvent: [event]}
-        with patch('awx.main.dispatch.worker.callback.emit_event_detail'):
+        worker.buff = {JobEvent: [bad, good]}
+        with patch('awx.main.dispatch.worker.callback.emit_event_detail') as broadcast, patch('awx.main.dispatch.worker.callback.logger') as logger:
+            worker.flush(force=True)
+            assert worker.buff[JobEvent] == [bad]
+            assert bad._retry_count == 1
+            broadcast.assert_called_once_with(good)
+            assert list(JobEvent.objects.filter(job_id=1, job_created=start).values_list('counter', flat=True)) == [2]
+            worker.flush(force=True)
             worker.flush(force=True)
         assert worker.buff[JobEvent] == []
-        assert JobEvent.objects.get(pk=event.pk, job_created=start).stdout == 'beforeafter'
+        if field == 'stdout':
+            logger.error.assert_not_called()
+            assert JobEvent.objects.get(job_id=1, job_created=start, counter=1).stdout == 'beforeafter'
+            assert broadcast.call_count == 2
+        else:
+            logger.error.assert_called_once()
+            assert logger.error.call_args.args[2] == bad.uuid
+            assert not JobEvent.objects.filter(job_id=1, job_created=start, counter=1).exists()
         transaction.set_rollback(True)

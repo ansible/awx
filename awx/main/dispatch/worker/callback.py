@@ -76,6 +76,7 @@ class CallbackBrokerWorker:
     ansible-runner display callback plugin.
     """
 
+    INDIVIDUAL_EVENT_RETRIES = 3
     MAX_RETRIES = 2
     total = 0
     last_event = ''
@@ -193,6 +194,30 @@ class CallbackBrokerWorker:
 
         logger.debug('worker exiting gracefully pid:{}'.format(os.getpid()))
 
+    def _retry_failed_event(self, event, exc: Exception) -> bool:
+        """Repair stdout only after the first singleton failure; retry on a later flush."""
+        event._retry_count = getattr(event, '_retry_count', 0) + 1
+        if event._retry_count == 1 and '\x00' in event.stdout:
+            event.stdout = event.stdout.replace('\x00', '')
+        if event._retry_count < self.INDIVIDUAL_EVENT_RETRIES:
+            return True
+        logger.error(
+            'Dropping %s event after repeated insert failures uuid=%s %s=%s counter=%s: %s',
+            type(event).__name__,
+            event.uuid,
+            event.JOB_REFERENCE,
+            getattr(event, event.JOB_REFERENCE),
+            event.counter,
+            exc,
+        )
+        return False
+
+    @staticmethod
+    def _split_event_batch(events: list) -> list[list]:
+        """Split a failed batch into up to four balanced, nonempty chunks."""
+        count = min(4, len(events))
+        return [events[i * len(events) // count : (i + 1) * len(events) // count] for i in range(count)]
+
     def flush(self, force=False):
         now = tz_now()
         if (
@@ -210,54 +235,53 @@ class CallbackBrokerWorker:
                     continue
                 logger.debug(f'{cls.__name__}.objects.bulk_create({len(events)})')
                 for e in events:
-                    if e.stdout and '\x00' in e.stdout:
-                        e.stdout = e.stdout.replace('\x00', '')
                     e.modified = now  # this can be set before created because now is set above on line 149
                     if not e.created:
                         e.created = now
                         e._created_by_receiver = True
-                insert_started = time.perf_counter()
+                pending = [events]
+                retired_ids = set()
                 try:
-                    saved_events = bulk_create_ignoring_conflicts(cls, events, identity_fields=[cls.JOB_REFERENCE, 'counter', 'job_created'])
-                except (IntegrityError, DataError, ValueError) as exc:
-                    self.subsystem_metrics.inc('callback_receiver_batch_events_errors', 1)
-                    for e in events:
-                        logger.error(
-                            'Dropping %s event from rejected batch uuid=%s %s=%s counter=%s: %s',
-                            cls.__name__,
-                            e.uuid,
-                            cls.JOB_REFERENCE,
-                            getattr(e, cls.JOB_REFERENCE),
-                            e.counter,
-                            exc,
-                        )
-                    self.buff[cls] = []
-                    self.subsystem_metrics.inc('callback_receiver_events_in_memory', -len(events))
-                    continue
-                finally:
-                    metrics_insert_db_seconds += time.perf_counter() - insert_started
+                    while pending:
+                        batch = pending.pop()
+                        insert_started = time.perf_counter()
+                        try:
+                            saved_events = bulk_create_ignoring_conflicts(cls, batch, identity_fields=[cls.JOB_REFERENCE, 'counter', 'job_created'])
+                        except (IntegrityError, DataError, ValueError) as exc:
+                            self.subsystem_metrics.inc('callback_receiver_batch_events_errors', 1)
+                            if len(batch) > 1:
+                                pending.extend(reversed(self._split_event_batch(batch)))
+                            elif not self._retry_failed_event(batch[0], exc):
+                                retired_ids.add(id(batch[0]))
+                                self.subsystem_metrics.inc('callback_receiver_events_in_memory', -1)
+                            continue
+                        finally:
+                            metrics_insert_db_seconds += time.perf_counter() - insert_started
 
-                self.buff[cls] = []
-                self.subsystem_metrics.inc('callback_receiver_events_in_memory', -len(events))
-                metrics_bulk_events_saved += len(saved_events)
-                self.subsystem_metrics.inc('callback_receiver_events_insert_db', len(saved_events))
-                inserted_ids = {id(e) for e in saved_events}
-                duplicates = [e for e in events if id(e) not in inserted_ids]
-                if duplicates:
-                    logger.info('Skipped %s duplicate %s events', len(duplicates), cls.__name__)
-                for e in duplicates:
-                    # A replay must finish wrapup if the original receiver died after insertion.
-                    if e.event == e.WRAPUP_EVENT:
-                        job_stats_wrapup(getattr(e, e.JOB_REFERENCE), event=e)
-                for e in saved_events:
-                    if not getattr(e, '_created_by_receiver', False):
-                        metrics_events_timed += 1
-                        metrics_total_job_event_processing_seconds += e.modified - e.created
-                    if not getattr(e, '_skip_websocket_message', False):
-                        metrics_events_broadcast += 1
-                        emit_event_detail(e)
-                    if e.event == e.WRAPUP_EVENT:
-                        job_stats_wrapup(getattr(e, e.JOB_REFERENCE), event=e)
+                        retired_ids.update(id(e) for e in batch)
+                        self.subsystem_metrics.inc('callback_receiver_events_in_memory', -len(batch))
+                        metrics_bulk_events_saved += len(saved_events)
+                        self.subsystem_metrics.inc('callback_receiver_events_insert_db', len(saved_events))
+                        inserted_ids = {id(e) for e in saved_events}
+                        duplicates = [e for e in batch if id(e) not in inserted_ids]
+                        if duplicates:
+                            logger.info('Skipped %s duplicate %s events', len(duplicates), cls.__name__)
+                        for e in duplicates:
+                            # A replay must finish wrapup if the original receiver died after insertion.
+                            if e.event == e.WRAPUP_EVENT:
+                                job_stats_wrapup(getattr(e, e.JOB_REFERENCE), event=e)
+                        for e in saved_events:
+                            if not getattr(e, '_created_by_receiver', False):
+                                metrics_events_timed += 1
+                                metrics_total_job_event_processing_seconds += e.modified - e.created
+                            if not getattr(e, '_skip_websocket_message', False):
+                                metrics_events_broadcast += 1
+                                emit_event_detail(e)
+                            if e.event == e.WRAPUP_EVENT:
+                                job_stats_wrapup(getattr(e, e.JOB_REFERENCE), event=e)
+                finally:
+                    # Preserve failed singletons and unprocessed chunks if the connection fails.
+                    self.buff[cls] = [e for e in events if id(e) not in retired_ids]
             self.last_flush = time.time()
             # only update metrics if we saved events
             if metrics_bulk_events_saved > 0:
