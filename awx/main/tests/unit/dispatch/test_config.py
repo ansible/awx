@@ -1,5 +1,7 @@
+import sys
 from copy import deepcopy
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 from django.conf import settings as django_settings
@@ -119,3 +121,26 @@ def test_apps_ready_uses_real_broker_on_mssql(monkeypatch):
         apps_module.MainConfig.configure_dispatcherd(apps_module.MainConfig)
         # the real-broker path passes no kwargs; the mock path passes mock_publish=True
         assert seen == ({"mock_publish": True} if expect_mock else {}), f"vendor={vendor}"
+
+
+def test_pyodbc_connection_from_config_success_path(monkeypatch):
+    """The factory returns Django's connection after the thread-safety and
+    transaction checks, for either configured driver."""
+    import awx.main.dispatch.config as config_module
+
+    class FakeDriverConnection:
+        pass
+
+    fake_pyodbc = mock.MagicMock()
+    fake_pyodbc.Connection = FakeDriverConnection
+    monkeypatch.setitem(sys.modules, "pyodbc", fake_pyodbc)
+    fake_wrapper = mock.MagicMock()
+    fake_wrapper.vendor = "microsoft"
+    fake_wrapper.connection = FakeDriverConnection()
+    monkeypatch.setattr(config_module, "connections", {"default": fake_wrapper})
+
+    returned = config_module.pyodbc_connection_from_config()
+    fake_wrapper.validate_thread_sharing.assert_called_once()
+    fake_wrapper.ensure_connection.assert_called_once()
+    fake_wrapper.validate_no_broken_transaction.assert_called_once()
+    assert returned is fake_wrapper.connection
