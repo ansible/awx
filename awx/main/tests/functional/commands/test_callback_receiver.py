@@ -112,6 +112,21 @@ class TestCallbackBrokerWorker(TransactionTestCase):
         assert worker.buff.get(InventoryUpdateEvent, []) == []
         assert InventoryUpdateEvent.objects.filter(uuid=events[0].uuid).count() == 1
 
+    def test_flush_with_serialized_command_event(self):
+        job = self.event_create_kwargs()['inventory_update']
+        event = InventoryUpdateEvent.create_from_data(
+            inventory_update_id=job.pk, counter=1, created=job.created.isoformat(), job_created=job.created.isoformat(), stdout='valid output'
+        )
+        assert isinstance(event.job_created, str)
+        worker = CallbackBrokerWorker()
+        worker.buff = {InventoryUpdateEvent: [event]}
+        with mock.patch('awx.main.dispatch.worker.callback.emit_event_detail') as broadcast:
+            worker.flush(force=True)
+        broadcast.assert_called_once_with(event)
+        assert event.pk is not None
+        assert worker.buff[InventoryUpdateEvent] == []
+        assert InventoryUpdateEvent.objects.get(pk=event.pk).job_created == job.created
+
     def test_flush_with_invalid_event(self):
         worker = CallbackBrokerWorker()
         kwargs = self.event_create_kwargs()

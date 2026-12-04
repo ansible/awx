@@ -153,3 +153,28 @@ def test_callback_recovers_after_postgres_nul_rejection(field):
             assert logger.error.call_args.args[2] == bad.uuid
             assert not JobEvent.objects.filter(job_id=1, job_created=start, counter=1).exists()
         transaction.set_rollback(True)
+
+
+@pytest.mark.parametrize('event_class', EVENT_CLASSES)
+def test_callback_matches_serialized_event_identities(event_class):
+    start = datetime(2031, 1, 1, 10, tzinfo=timezone.utc)
+    payload = {event_class.JOB_REFERENCE: 1, 'counter': 1, 'job_created': start.isoformat(), 'created': start.isoformat(), 'stdout': 'valid output'}
+    with transaction.atomic():
+        create_partition(event_class._meta.db_table, start=start)
+        with patch('awx.main.models.events.analytics_logger'):
+            events = [event_class.create_from_data(uuid=str(uuid4()), **payload) for _ in range(2)]
+        worker = CallbackBrokerWorker.__new__(CallbackBrokerWorker)
+        worker.subsystem_metrics = Mock()
+        worker.buff = {event_class: events}
+        with patch('awx.main.dispatch.worker.callback.emit_event_detail') as broadcast, patch('awx.main.dispatch.worker.callback.logger'):
+            worker.flush(force=True)
+            broadcast.assert_called_once_with(events[0])
+            assert events[0].pk is not None
+            assert events[1].pk is None
+            # A singleton replay must also return no rows without a conversion error.
+            worker.buff = {event_class: [events[1]]}
+            worker.flush(force=True)
+            broadcast.assert_called_once_with(events[0])
+        assert worker.buff[event_class] == []
+        assert event_class.objects.filter(**{event_class.JOB_REFERENCE: 1, 'job_created': start}).count() == 1
+        transaction.set_rollback(True)
