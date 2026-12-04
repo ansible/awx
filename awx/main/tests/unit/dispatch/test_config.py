@@ -15,13 +15,19 @@ def no_db_worker_count(monkeypatch):
     monkeypatch.setattr("awx.main.dispatch.config.get_auto_max_workers", lambda: 20)
 
 
+@pytest.mark.filterwarnings("ignore:Overriding setting DATABASES:UserWarning")
 def test_postgres_config_structure_is_unchanged(monkeypatch):
     """The pg_notify branch must stay byte-identical: same broker key, same
-    connection factory, same channel list — only the broker selection changes."""
+    connection factory, same channel list — only the broker selection changes.
+    The engine is pinned so the test asserts the pg branch regardless of the
+    backend the suite runs on."""
     sentinel = {"conninfo": "host=fake"}
     monkeypatch.setattr("awx.main.dispatch.config.get_pg_notify_params", lambda: sentinel)
 
-    config = get_dispatcherd_config(for_service=True, mock_publish=False)
+    databases = deepcopy(django_settings.DATABASES)
+    databases["default"]["ENGINE"] = "django.db.backends.postgresql"
+    with override_settings(DATABASES=databases):
+        config = get_dispatcherd_config(for_service=True, mock_publish=False)
 
     assert set(config["brokers"]) == {"pg_notify"}
     assert config["publish"] == {"default_broker": "pg_notify"}
@@ -84,6 +90,9 @@ def test_mssql_selection_ignores_mock_publish():
     assert set(config["brokers"]) == {"dispatcherd.testing.brokers.noop"}
 
 
-def test_pyodbc_connection_from_config_rejects_non_mssql():
+def test_pyodbc_connection_from_config_rejects_non_mssql(monkeypatch):
+    from django.db import connections
+
+    monkeypatch.setattr(connections["default"], "vendor", "postgresql", raising=False)
     with pytest.raises(TypeError, match="requires mssql-django"):
         pyodbc_connection_from_config()
