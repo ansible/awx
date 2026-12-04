@@ -305,10 +305,13 @@ class TestCallbackBrokerWorker(TransactionTestCase):
         kwargs = self.event_create_kwargs()
         good, bad, pending = [InventoryUpdateEvent(counter=i, stdout='bad\x00' if i == 1 else 'good', **kwargs) for i in range(3)]
         worker.buff = {InventoryUpdateEvent: [good, bad, pending]}
-        with mock.patch(
-            'awx.main.dispatch.worker.callback.bulk_create_ignoring_conflicts',
-            side_effect=[ValueError('NUL'), [good], ValueError('NUL'), OperationalError('connection lost')],
-        ) as insert, mock.patch('awx.main.dispatch.worker.callback.emit_event_detail') as broadcast:
+        with (
+            mock.patch(
+                'awx.main.dispatch.worker.callback.bulk_create_ignoring_conflicts',
+                side_effect=[ValueError('NUL'), [good], ValueError('NUL'), OperationalError('connection lost')],
+            ) as insert,
+            mock.patch('awx.main.dispatch.worker.callback.emit_event_detail') as broadcast,
+        ):
             with pytest.raises(OperationalError):
                 worker.flush(force=True)
         assert insert.call_count == 4
