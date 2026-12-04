@@ -4,7 +4,7 @@ from django.apps import AppConfig
 from django.db import connection
 from django.utils.translation import gettext_lazy as _
 from django.core.management.base import CommandError
-from django.db.models.signals import pre_migrate
+from django.db.models.signals import post_migrate, pre_migrate
 
 from awx.main.utils.named_url_graph import _customize_graph, generate_graph
 from awx.main.utils.db import db_requirement_violations
@@ -55,12 +55,19 @@ class MainConfig(AppConfig):
         """
         from awx.main.dispatch.config import get_dispatcherd_config
 
-        if connection.vendor != 'postgresql':
+        if connection.vendor not in ('postgresql', 'microsoft'):
             config_dict = get_dispatcherd_config(mock_publish=True)
         else:
             config_dict = get_dispatcherd_config()
 
         dispatcher_setup(config_dict)
+
+    def provision_service_broker_after_migrations(self, **kwargs):
+        """Provision dispatcherd's Service Broker objects after forward
+        migrations on SQL Server (no-op on every other backend)."""
+        from awx.main.signals_service_broker import setup_service_broker
+
+        setup_service_broker(**kwargs)
 
     def ready(self):
         super().ready()
@@ -68,3 +75,4 @@ class MainConfig(AppConfig):
         self.configure_dispatcherd()
         self.load_named_url_feature()
         pre_migrate.connect(self.check_db_requirement, sender=self)
+        post_migrate.connect(self.provision_service_broker_after_migrations, sender=self)
