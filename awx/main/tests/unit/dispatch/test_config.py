@@ -1,0 +1,89 @@
+from copy import deepcopy
+
+import pytest
+from django.conf import settings as django_settings
+from django.test import override_settings
+
+from awx.main.dispatch.config import get_dispatcherd_config, pyodbc_connection_from_config
+
+MSSQL_ENGINE = "ansible_base.backends.mssql"
+
+
+@pytest.fixture(autouse=True)
+def no_db_worker_count(monkeypatch):
+    """get_auto_max_workers queries settings that touch the database; pin it."""
+    monkeypatch.setattr("awx.main.dispatch.config.get_auto_max_workers", lambda: 20)
+
+
+def test_postgres_config_structure_is_unchanged(monkeypatch):
+    """The pg_notify branch must stay byte-identical: same broker key, same
+    connection factory, same channel list — only the broker selection changes."""
+    sentinel = {"conninfo": "host=fake"}
+    monkeypatch.setattr("awx.main.dispatch.config.get_pg_notify_params", lambda: sentinel)
+
+    config = get_dispatcherd_config(for_service=True, mock_publish=False)
+
+    assert set(config["brokers"]) == {"pg_notify"}
+    assert config["publish"] == {"default_broker": "pg_notify"}
+    broker = config["brokers"]["pg_notify"]
+    assert broker["config"] == sentinel
+    assert broker["sync_connection_factory"] == "ansible_base.lib.utils.db.psycopg_connection_from_django"
+    assert broker["default_publish_channel"] == django_settings.CLUSTER_HOST_ID
+    assert broker["channels"] == ['tower_broadcast_all', 'tower_settings_change', django_settings.CLUSTER_HOST_ID]
+    # everything outside the broker selection is untouched
+    assert config["worker"] == {"worker_cls": "awx.main.dispatch.worker.dispatcherd.AWXTaskWorker"}
+    assert config["service"]["process_manager_cls"] == "ForkServerManager"
+    assert set(config["producers"]) == {"ScheduledProducer", "OnStartProducer", "ControlProducer"}
+
+
+@pytest.mark.django_db
+@pytest.mark.filterwarnings("ignore:Overriding setting DATABASES:UserWarning")
+def test_mssql_selects_sql_server_broker():
+    databases = deepcopy(django_settings.DATABASES)
+    databases["default"].update(
+        {
+            "ENGINE": MSSQL_ENGINE,
+            "NAME": "awx",
+            "USER": "sa",
+            "PASSWORD": "YourStrong!Passw0rd",
+            "HOST": "mssql",
+            "PORT": 1433,
+            "OPTIONS": {"driver": "ODBC Driver 18 for SQL Server"},
+        }
+    )
+
+    with override_settings(DATABASES=databases):
+        config = get_dispatcherd_config(for_service=True, mock_publish=False)
+
+    assert "pg_notify" not in config["brokers"]
+    assert config["publish"] == {"default_broker": "sqlserver"}
+    broker = config["brokers"]["sqlserver"]
+    assert broker["sync_connection_factory"] == "awx.main.dispatch.config.pyodbc_connection_from_config"
+    assert broker["default_publish_channel"] == django_settings.CLUSTER_HOST_ID
+    assert broker["channels"] == ['tower_broadcast_all', 'tower_settings_change', django_settings.CLUSTER_HOST_ID]
+    conn_string = broker["config"]["connection_string"]
+    assert "SERVER=mssql,1433" in conn_string
+    assert "DATABASE=awx" in conn_string
+    assert "DRIVER={ODBC Driver 18 for SQL Server}" in conn_string
+    # service/worker/producer sections are vendor-independent
+    assert config["worker"] == {"worker_cls": "awx.main.dispatch.worker.dispatcherd.AWXTaskWorker"}
+    assert set(config["producers"]) == {"ScheduledProducer", "OnStartProducer", "ControlProducer"}
+
+
+@pytest.mark.django_db
+@pytest.mark.filterwarnings("ignore:Overriding setting DATABASES:UserWarning")
+def test_mssql_selection_ignores_mock_publish():
+    """mock_publish=True keeps the noop broker regardless of engine: tests on
+    any vendor must never get a real broker from app initialization."""
+    databases = deepcopy(django_settings.DATABASES)
+    databases["default"]["ENGINE"] = MSSQL_ENGINE
+
+    with override_settings(DATABASES=databases):
+        config = get_dispatcherd_config(for_service=False, mock_publish=True)
+
+    assert set(config["brokers"]) == {"dispatcherd.testing.brokers.noop"}
+
+
+def test_pyodbc_connection_from_config_rejects_non_mssql():
+    with pytest.raises(TypeError, match="requires mssql-django"):
+        pyodbc_connection_from_config()
