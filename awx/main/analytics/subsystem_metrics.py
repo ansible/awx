@@ -427,6 +427,7 @@ class CallbackReceiverMetrics(Metrics):
         IntM('callback_receiver_events_popped_redis', 'Number of events popped from redis'),
         IntM('callback_receiver_events_in_memory', 'Current number of events in memory (in transfer from redis to db)'),
         IntM('callback_receiver_batch_events_errors', 'Number of times batch insertion failed'),
+        IntM('callback_receiver_events_duplicates', 'Number of duplicate events skipped on insertion because they were already stored'),
         FloatM('callback_receiver_events_insert_db_seconds', 'Total time spent saving events to database'),
         IntM('callback_receiver_events_insert_db', 'Number of events batch inserted into database'),
         IntM('callback_receiver_events_broadcast', 'Number of events broadcast to other control plane nodes'),

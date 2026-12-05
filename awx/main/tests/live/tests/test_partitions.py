@@ -1,12 +1,13 @@
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
+import psycopg
 import pytest
 
 from django.utils.timezone import now
 from django.db import IntegrityError, connection, transaction
 
-from awx.main.dispatch.worker.callback import _is_unique_constraint_violation
+from awx.main.dispatch.worker.callback import bulk_insert_ignoring_conflicts
 from awx.main.models import AdHocCommandEvent, InventoryUpdateEvent, JobEvent, ProjectUpdateEvent, SystemJobEvent
 from awx.main.utils.common import create_partition, table_exists
 
@@ -57,5 +58,27 @@ def test_a_new_partition_rejects_a_duplicate_event():
         JobEvent.objects.create(uuid=str(uuid4()), **fields)
         with pytest.raises(IntegrityError) as raised, transaction.atomic():
             JobEvent.objects.create(uuid=str(uuid4()), **fields)
-        assert _is_unique_constraint_violation(raised.value)  # the callback receiver drops it as already stored
+        assert isinstance(raised.value.__cause__, psycopg.errors.UniqueViolation)
+        transaction.set_rollback(True)  # leave no partition or rows behind in the dev database
+
+
+def test_bulk_insert_ignoring_conflicts_skips_and_reports_duplicates():
+    """A batch with duplicates inserts the unique events, does not fail, and returns the duplicates."""
+    start = datetime(2031, 1, 1, 6, tzinfo=timezone.utc)  # an hour nothing else creates a partition for
+    fields = dict(job_id=1, job_created=start, created=start, modified=start, event='runner_on_ok')
+    with transaction.atomic():
+        create_partition(JobEvent._meta.db_table, start=start)
+        stored = JobEvent.objects.create(uuid=str(uuid4()), counter=1, **fields)
+        batch = [
+            JobEvent(uuid=str(uuid4()), counter=1, **fields),  # duplicate of the stored event
+            JobEvent(uuid=str(uuid4()), counter=2, **fields),
+            JobEvent(uuid=str(uuid4()), counter=3, **fields),
+        ]
+        inserted, duplicates = bulk_insert_ignoring_conflicts(JobEvent, batch)
+
+        assert [e.counter for e in inserted] == [2, 3]
+        assert all(e.pk for e in inserted)
+        assert duplicates == [batch[0]]
+        assert sorted(JobEvent.objects.filter(job_id=1, job_created=start).values_list('counter', flat=True)) == [1, 2, 3]
+        assert JobEvent.objects.get(job_id=1, job_created=start, counter=1).pk == stored.pk  # the stored one is untouched
         transaction.set_rollback(True)  # leave no partition or rows behind in the dev database

@@ -5,7 +5,6 @@ from uuid import uuid4
 
 import redis
 
-from django.db import IntegrityError as DjangoIntegrityError
 from django.test import TransactionTestCase
 from django.utils.timezone import now as tz_now
 
@@ -118,34 +117,32 @@ class TestCallbackBrokerWorker(TransactionTestCase):
             InventoryUpdateEvent(uuid=str(uuid4()), stdout='good2', **kwargs),
         ]
         worker.buff = {InventoryUpdateEvent: events.copy()}
-        worker.flush(force=True)
-        assert InventoryUpdateEvent.objects.filter(uuid=events[0].uuid).count() == 1
-        assert InventoryUpdateEvent.objects.filter(uuid=events[1].uuid).count() == 0
-        assert InventoryUpdateEvent.objects.filter(uuid=events[2].uuid).count() == 1
-        assert worker.buff == {InventoryUpdateEvent: [events[1]]}
+        # the database rejects the batch (e.g. a CHECK violation, which ON CONFLICT does not ignore on Postgres)
+        with mock.patch('awx.main.dispatch.worker.callback.bulk_insert_ignoring_conflicts', side_effect=ValueError('bad event')):
+            worker.flush(force=True)
+        # no single-insert fallback: the bad event fails the batch, which is kept in the buffer for a retry
+        assert InventoryUpdateEvent.objects.filter(uuid__in=[e.uuid for e in events]).count() == 0
+        assert worker.buff == {InventoryUpdateEvent: events}
 
-    def test_duplicate_key_not_saved_twice(self):
+    def test_duplicate_events_are_dropped_and_counted(self):
         worker = CallbackBrokerWorker()
         events = [InventoryUpdateEvent(uuid=str(uuid4()), **self.event_create_kwargs())]
         worker.buff = {InventoryUpdateEvent: events.copy()}
-        worker.flush(force=True)
-
-        # put current saved event in buffer (error case)
-        worker.buff = {InventoryUpdateEvent: [InventoryUpdateEvent.objects.get(uuid=events[0].uuid)]}
-        worker.last_flush = time.time() - 2.0
-        # here, the bulk_create will fail with UNIQUE constraint violation, but individual saves should resolve it
-        worker.flush()
-        assert InventoryUpdateEvent.objects.filter(uuid=events[0].uuid).count() == 1
+        with mock.patch.object(worker, 'subsystem_metrics') as metrics:
+            with mock.patch('awx.main.dispatch.worker.callback.bulk_insert_ignoring_conflicts', return_value=([], events)):
+                worker.flush(force=True)
         assert worker.buff.get(InventoryUpdateEvent, []) == []
+        metrics.inc.assert_any_call('callback_receiver_events_duplicates', 1)
 
     def test_give_up_on_bad_event(self):
         worker = CallbackBrokerWorker()
         events = [InventoryUpdateEvent(uuid=str(uuid4()), counter=-2, **self.event_create_kwargs())]
         worker.buff = {InventoryUpdateEvent: events.copy()}
 
-        for i in range(5):
-            worker.last_flush = time.time() - 2.0
-            worker.flush()
+        with mock.patch('awx.main.dispatch.worker.callback.bulk_insert_ignoring_conflicts', side_effect=ValueError('bad event')):
+            for i in range(5):
+                worker.last_flush = time.time() - 2.0
+                worker.flush()
 
         # Could not save, should be logged, and buffer should be cleared
         assert worker.buff.get(InventoryUpdateEvent, []) == []
@@ -153,9 +150,8 @@ class TestCallbackBrokerWorker(TransactionTestCase):
 
     def test_flush_ignores_duplicate_job_counter(self):
         """Fix (AAP-96718): when two controllers stream the same receptor work unit, bulk_create
-        raises IntegrityError on the (job_id, counter, job_created) unique constraint. The worker
-        must silently discard the duplicate in the individual-save fallback, not keep it in the
-        buffer for retry."""
+        hits the (job_id, counter, job_created) unique constraint. The worker must
+        silently discard the duplicate, not keep it in the buffer for retry."""
         job = Job.objects.create(status='running')
         created_ts = tz_now()
 
@@ -163,11 +159,8 @@ class TestCallbackBrokerWorker(TransactionTestCase):
         duplicate = JobEvent(job=job, counter=1, job_created=created_ts, uuid=str(uuid4()), created=created_ts)
         worker.buff = {JobEvent: [duplicate]}
 
-        # Simulate the unique constraint firing on bulk_create and on individual save.
-        unique_error = DjangoIntegrityError('UNIQUE constraint failed: main_jobevent.job_id, main_jobevent.counter, main_jobevent.job_created')
-        with mock.patch.object(JobEvent.objects, 'bulk_create', side_effect=unique_error):
-            with mock.patch.object(duplicate, 'save', side_effect=unique_error):
-                worker.flush(force=True)
+        with mock.patch('awx.main.dispatch.worker.callback.bulk_insert_ignoring_conflicts', return_value=([], [duplicate])):
+            worker.flush(force=True)
 
         assert worker.buff.get(JobEvent, []) == [], "duplicate event must not remain in buffer"
 
@@ -181,19 +174,30 @@ class TestCallbackBrokerWorker(TransactionTestCase):
         duplicate = JobEvent(job=job, counter=1, job_created=created_ts, uuid=str(uuid4()), created=created_ts, event='playbook_on_stats')
         worker.buff = {JobEvent: [duplicate]}
 
-        unique_error = DjangoIntegrityError('UNIQUE constraint failed: main_jobevent.job_id, main_jobevent.counter, main_jobevent.job_created')
-        with mock.patch.object(JobEvent.objects, 'bulk_create', side_effect=unique_error):
-            with mock.patch.object(duplicate, 'save', side_effect=unique_error):
-                with mock.patch('awx.main.dispatch.worker.callback.job_stats_wrapup') as wrapup:
-                    worker.flush(force=True)
+        with mock.patch('awx.main.dispatch.worker.callback.bulk_insert_ignoring_conflicts', return_value=([], [duplicate])):
+            with mock.patch('awx.main.dispatch.worker.callback.job_stats_wrapup') as wrapup:
+                worker.flush(force=True)
 
         wrapup.assert_called_once_with(job.id, event=duplicate)
         assert worker.buff.get(JobEvent, []) == []
 
+    def test_same_key_twice_in_a_batch_is_reported_as_one_insert_and_one_duplicate(self):
+        from awx.main.dispatch.worker.callback import bulk_insert_ignoring_conflicts
+
+        kwargs = self.event_create_kwargs()
+        first = InventoryUpdateEvent(uuid=str(uuid4()), counter=1, **kwargs)
+        second = InventoryUpdateEvent(uuid=str(uuid4()), counter=1, **kwargs)
+        # the database inserted a single row for the two events sharing a key
+        rows = [(42, kwargs['inventory_update'].pk, 1)]
+        with mock.patch.object(InventoryUpdateEvent.objects, '_insert', return_value=rows):
+            inserted, duplicates = bulk_insert_ignoring_conflicts(InventoryUpdateEvent, [first, second])
+        assert inserted == [first] and first.pk == 42
+        assert duplicates == [second]
+
     def test_flush_with_empty_buffer(self):
         worker = CallbackBrokerWorker()
         worker.buff = {InventoryUpdateEvent: []}
-        with mock.patch.object(InventoryUpdateEvent.objects, 'bulk_create') as flush_mock:
+        with mock.patch('awx.main.dispatch.worker.callback.bulk_insert_ignoring_conflicts') as flush_mock:
             worker.flush()
         flush_mock.assert_not_called()
 
@@ -207,14 +211,13 @@ class TestCallbackBrokerWorker(TransactionTestCase):
         assert "\x00" in events[0].stdout  # sanity
         worker.buff = {InventoryUpdateEvent: events.copy()}
 
-        with mock.patch.object(InventoryUpdateEvent.objects, 'bulk_create', side_effect=ValueError):
-            with mock.patch.object(events[0], 'save', side_effect=ValueError):
-                worker.flush(force=True)
+        with mock.patch('awx.main.dispatch.worker.callback.bulk_insert_ignoring_conflicts', side_effect=ValueError):
+            worker.flush(force=True)
 
-            assert "\x00" not in events[0].stdout
+        assert "\x00" not in events[0].stdout
 
-            worker.last_flush = time.time() - 2.0
-            worker.flush()
+        worker.last_flush = time.time() - 2.0
+        worker.flush()
 
-            event = InventoryUpdateEvent.objects.get(uuid=events[0].uuid)
-            assert "\x00" not in event.stdout
+        event = InventoryUpdateEvent.objects.get(uuid=events[0].uuid)
+        assert "\x00" not in event.stdout
