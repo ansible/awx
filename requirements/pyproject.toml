@@ -1,0 +1,156 @@
+# AWX Python dependencies. This is not the awx package itself (see setup.cfg);
+# it exists only so uv can resolve and lock AWX's dependencies.
+#
+# Edit the lists below, then run `make update_requirements` to refresh uv.lock and
+# the exported requirements*.txt files. See README.md in this directory.
+
+[project]
+name = "awx-requirements"
+version = "0"
+requires-python = "==3.12.*"
+dependencies = [
+    "aiohttp>=3.14.4",  # CVE-2026-111064
+    "ansi2html",  # Used to format the stdout from jobs into html for display
+    "jq",  # used for indirect host counting feature
+    "asn1",
+    "azure-identity",
+    "azure-keyvault",
+    "boto3",
+    "botocore",
+    "Brotli>=1.2.1",  # CVE-2026-111497, required by aiohttp[speedups]
+    "cachetools",  # Used by awx/conf/settings.py for TTLCache
+    "channels",
+    "channels-redis",
+    "cryptography",
+    "Cython",
+    "daphne>=4.2.2",
+    "distro",
+    "django>=5.2.17,<5.3",  # Django 5.2 LTS, allow patch updates, CVE-2026-15307
+    "django-cors-headers",
+    "django-crum",
+    "django-extensions",
+    "django-guid",
+    "django-polymorphic",
+    "django-solo",
+    "djangorestframework>=3.18.2",
+    "djangorestframework-yaml",
+    "drf-spectacular>=0.27.0",
+    "dynaconf",
+    "filelock",
+    "GitPython>=3.2.1",  # CVE-2026-114145
+    "grpcio",
+    "irc",
+    "jinja2>=3.1.6",  # CVE-2025-27516
+    "JSON-log-formatter",
+    "jsonschema",
+    "Markdown",  # used for formatting API help
+    "maturin",  # pydantic-core build dep
+    "msgpack",
+    "msrestazure",
+    "OPA-python-client==2.0.2",  # upgrading requires urllib3 2.5.0+ which is blocked by other deps
+    "kubernetes>=36.0.2",  # fixes NO_PROXY silently being reset to None
+    "openshift",
+    "opentelemetry-api~=1.37",  # new y streams can be drastically different, in a good way
+    "opentelemetry-sdk~=1.37",
+    "opentelemetry-instrumentation-logging",
+    "opentelemetry-exporter-otlp",
+    "pexpect",
+    "prometheus-client",
+    "psycopg",
+    "psutil",
+    "pyasn1>=0.6.4",  # CVE-2026-59886
+    "pygerduty",
+    "PyGithub",
+    "PyJWT>=2.14.0",  # CVE-2026-102268
+    "pyopenssl",
+    "pyparsing>3.0",  # Upgraded to v3 and changed import patterns
+    "python-daemon",
+    "python-dsv-sdk>=1.0.4",
+    "python-tss-sdk>=1.2.1",
+    "pyyaml>=6.0.2",  # require packing fix for cython 3 or higher
+    "pyzstd",  # otel collector log file compression library
+    "receptorctl",
+    "sqlparse>=0.6.1",
+    "redis[hiredis]>=7.0",  # requires 7.0+ for retry functionality on connection errors
+    "requests",
+    "slack-sdk",
+    "twilio",
+    "twisted[tls]>=24.7.0",  # CVE-2024-41810
+    "urllib3>=2.8.0",
+    "uWSGI>=2.0.28",
+    "uwsgitop",
+    "wheel>=0.46.2",  # CVE-2026-24049
+    "pip==25.3",  # see UPGRADE BLOCKERs
+    "setuptools==80.9.0",  # see UPGRADE BLOCKERs
+    "setuptools-scm[toml]",
+    "setuptools-rust>=0.11.4",  # cryptography build dep
+    "pkgconfig>=1.5.1",  # xmlsec build dep - needed for offline build
+    "django-flags>=5.0.13",
+    "dispatcherd[pg-notify]",  # tasking system, previously part of AWX code base
+    "protobuf>=4.25.8",  # CVE-2025-4565
+    "idna>=3.10",  # CVE-2024-3651
+    # Git-based dependencies; sources in [tool.uv.sources]. uv.lock pins each to a commit.
+    "certifi",  # provided by ansible/system-certifi (uses the system CA bundle)
+    "ansible-runner",
+    "awx-plugins-core[credentials-github-app]",
+    "django-ansible-base[feature-flags,jwt-consumer,rbac,resource-registry,rest-filters]",
+    "awx-plugins-interfaces",
+]
+
+[dependency-groups]
+dev = [
+    "build",
+    "django-debug-toolbar>=6.0",  # Django 5.2 compatibility
+    "django-test-migrations",
+    "drf-spectacular>=0.27.0",  # Modern OpenAPI 3.0 schema generator
+    "openapi-spec-validator",  # OpenAPI 3.0 schema validation
+    # pprofile - re-add once https://github.com/vpelletier/pprofile/issues/41 is addressed
+    "ipython>=7.31.1",  # https://github.com/ansible/awx/security/dependabot/30
+    "unittest2",
+    "ruff~=0.16.0",
+    "pytest!=7.0.0",
+    "pytest-asyncio",
+    "pytest-cov",
+    "pytest-django",
+    "pytest-mock",
+    "pytest-timeout",
+    "pytest-xdist",
+    "sqlean.py",
+    "tox",  # for awxkit
+    "logutils",
+    "jupyter",
+    # matplotlib - Caused issues when bumping to setuptools 58
+    "backports.tempfile",  # support in unit tests for py32+ tempfile.TemporaryDirectory
+    "gprof2dot",
+    "atomicwrites",
+    "yamllint",
+    "pip>=25.3",  # PEP 660 – Editable installs for pyproject.toml based builds (wheel based)
+    "awx-tui",
+    # python debuggers
+    "debugpy",
+    "remote-pdb",
+    "sdb",
+]
+mssql = [
+    # SQL Server backend support, tech preview (ANSTRAT-1887 / AAP-98734).
+    # Opt-in layer installed on top of requirements.txt (see the Makefile mssql
+    # recipe). The ODBC stack stays out of the base requirements so
+    # PostgreSQL-only environments never need unixODBC or Microsoft's driver
+    # binaries. Resolved in the same lock as the base dependencies;
+    # exported to requirements_mssql.txt by `make update_requirements`
+    "mssql-django",
+    "mssql-python",
+    "mssql-python-rs",
+    "pyodbc",
+]
+
+[tool.uv]
+package = false
+required-version = ">=0.13.13"
+
+[tool.uv.sources]
+certifi = { git = "https://github.com/ansible/system-certifi.git", branch = "devel" }
+ansible-runner = { git = "https://github.com/ansible/ansible-runner.git", branch = "devel" }
+awx-plugins-core = { git = "https://github.com/ansible/awx-plugins.git", branch = "devel" }
+django-ansible-base = { git = "https://github.com/ansible/django-ansible-base", branch = "devel" }
+awx-plugins-interfaces = { git = "https://github.com/ansible/awx_plugins.interfaces.git" }
