@@ -1293,9 +1293,20 @@ class RunJob(SourceControlMixin, BaseTask):
         for env_key, config_setting, folder, default in path_vars:
             paths = default.split(':')
             if env_key in env:
-                paths = list(dict.fromkeys(env[env_key].split(':') + paths))
+                configured_paths = env[env_key]
             elif config_setting in config_values:
-                paths = list(dict.fromkeys(config_values[config_setting].split(':') + paths))
+                configured_paths = config_values[config_setting]
+            else:
+                configured_paths = None
+
+            if configured_paths is not None:
+                if env_key == 'ANSIBLE_COLLECTIONS_PATH':
+                    paths = list(dict.fromkeys(configured_paths.split(':') + paths))
+                else:
+                    for path in configured_paths.split(':'):
+                        if path not in paths:
+                            paths = [configured_paths] + paths
+
             paths = [os.path.join(CONTAINER_ROOT, folder)] + paths
             env[env_key] = os.pathsep.join(paths)
 
