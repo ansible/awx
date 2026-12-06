@@ -1153,6 +1153,55 @@ class TestCallbacksEnabled(TestJobExecution):
             '/usr/share/ansible/collections',
         ]
 
+    @pytest.mark.parametrize(
+        "base_env,config_values",
+        [
+            (
+                {
+                    'ANSIBLE_ROLES_PATH': '/usr/share/ansible/roles',
+                    'ANSIBLE_CALLBACK_PLUGINS': '/usr/share/ansible/plugins/callback',
+                },
+                {},
+            ),
+            (
+                {},
+                {
+                    'roles_path': '/usr/share/ansible/roles',
+                    'callback_plugins': '/usr/share/ansible/plugins/callback',
+                },
+            ),
+        ],
+    )
+    def test_roles_and_callback_paths_preserve_default_precedence(
+        self, base_env, config_values, settings, patch_Job, private_data_dir, execution_environment, mock_me
+    ):
+        settings.AWX_ANSIBLE_CALLBACK_PLUGINS = []
+        job = Job(project=Project(), inventory=Inventory())
+        job.execution_environment = execution_environment
+
+        task = jobs.RunJob()
+        task.instance = job
+        task._write_extra_vars_file = mock.Mock()
+
+        with mock.patch.object(task, 'build_credentials_list', return_value=[], autospec=True):
+            with mock.patch.object(jobs.BaseTask, 'build_env', return_value=dict(base_env)):
+                with mock.patch('awx.main.tasks.jobs.read_ansible_config', return_value=config_values):
+                    with mock.patch('awx.main.tasks.jobs.settings.INDIRECT_NODE_COUNTING_ENABLED', False):
+                        env = task.build_env(job, private_data_dir)
+
+        assert env['ANSIBLE_ROLES_PATH'].split(os.pathsep) == [
+            os.path.join(jobs.CONTAINER_ROOT, 'requirements_roles'),
+            '~/.ansible/roles',
+            '/usr/share/ansible/roles',
+            '/etc/ansible/roles',
+        ]
+        assert env['ANSIBLE_CALLBACK_PLUGINS'].split(os.pathsep) == [
+            os.path.join(jobs.CONTAINER_ROOT, 'plugins_path'),
+            '~/.ansible/plugins',
+            '/plugins/callback',
+            '/usr/share/ansible/plugins/callback',
+        ]
+
     def test_collect_host_queries_set_when_indirect_node_counting_enabled(self, patch_Job, private_data_dir, execution_environment, mock_me):
         job = Job(project=Project(), inventory=Inventory())
         job.execution_environment = execution_environment
