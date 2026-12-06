@@ -1131,6 +1131,28 @@ class TestCallbacksEnabled(TestJobExecution):
 
         assert env['ANSIBLE_CALLBACKS_ENABLED'] == 'indirect_instance_count,my_callback'
 
+    def test_collections_path_preserves_multiple_custom_paths(self, patch_Job, private_data_dir, execution_environment, mock_me):
+        job = Job(project=Project(), inventory=Inventory())
+        job.execution_environment = execution_environment
+
+        task = jobs.RunJob()
+        task.instance = job
+        task._write_extra_vars_file = mock.Mock()
+
+        with mock.patch.object(task, 'build_credentials_list', return_value=[], autospec=True):
+            with mock.patch.object(jobs.BaseTask, 'build_env', return_value={}):
+                with mock.patch('awx.main.tasks.jobs.read_ansible_config', return_value={'collections_path': '/sample:/sample2'}):
+                    with mock.patch('awx.main.tasks.jobs.settings.INDIRECT_NODE_COUNTING_ENABLED', False):
+                        env = task.build_env(job, private_data_dir)
+
+        assert env['ANSIBLE_COLLECTIONS_PATH'].split(os.pathsep) == [
+            os.path.join(jobs.CONTAINER_ROOT, 'requirements_collections'),
+            '/sample',
+            '/sample2',
+            '~/.ansible/collections',
+            '/usr/share/ansible/collections',
+        ]
+
     def test_collect_host_queries_set_when_indirect_node_counting_enabled(self, patch_Job, private_data_dir, execution_environment, mock_me):
         job = Job(project=Project(), inventory=Inventory())
         job.execution_environment = execution_environment
@@ -1507,6 +1529,38 @@ class TestInventoryUpdateCredentials(TestJobExecution):
     @pytest.fixture
     def inventory_update(self, execution_environment):
         return InventoryUpdate(pk=1, execution_environment=execution_environment, inventory_source=InventorySource(pk=1, inventory=Inventory(pk=1)))
+
+    @pytest.mark.parametrize(
+        "base_env,config_values",
+        [
+            ({}, {'collections_paths': '/sample:/sample2'}),
+            ({'ANSIBLE_COLLECTIONS_PATH': '/sample:/sample2'}, {}),
+        ],
+    )
+    def test_collections_path_preserves_multiple_custom_paths(self, base_env, config_values, private_data_dir):
+        task = jobs.RunInventoryUpdate()
+        inventory_update = mock.Mock(
+            source='scm',
+            source_vars_dict={},
+            source_project_update=mock.Mock(),
+            inventory_source_id=1,
+            pk=1,
+        )
+        task.instance = inventory_update
+
+        with mock.patch.object(jobs.BaseTask, 'build_env', return_value=dict(base_env)):
+            with mock.patch.object(InventorySource, 'injectors', {}):
+                with mock.patch('awx.main.tasks.jobs.read_ansible_config', return_value=config_values):
+                    env = task.build_env(inventory_update, private_data_dir)
+
+        assert env['ANSIBLE_COLLECTIONS_PATH'].split(os.pathsep) == [
+            os.path.join(jobs.CONTAINER_ROOT, 'requirements_collections'),
+            '/sample',
+            '/sample2',
+            '~/.ansible/collections',
+            '/usr/share/ansible/collections',
+            '/usr/share/automation-controller/collections',
+        ]
 
     def test_source_without_credential(self, mocker, inventory_update, private_data_dir, mock_me):
         task = jobs.RunInventoryUpdate()

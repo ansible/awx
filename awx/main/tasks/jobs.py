@@ -1293,13 +1293,9 @@ class RunJob(SourceControlMixin, BaseTask):
         for env_key, config_setting, folder, default in path_vars:
             paths = default.split(':')
             if env_key in env:
-                for path in env[env_key].split(':'):
-                    if path not in paths:
-                        paths = [env[env_key]] + paths
+                paths = list(dict.fromkeys(env[env_key].split(':') + paths))
             elif config_setting in config_values:
-                for path in config_values[config_setting].split(':'):
-                    if path not in paths:
-                        paths = [config_values[config_setting]] + paths
+                paths = list(dict.fromkeys(config_values[config_setting].split(':') + paths))
             paths = [os.path.join(CONTAINER_ROOT, folder)] + paths
             env[env_key] = os.pathsep.join(paths)
 
@@ -2008,13 +2004,9 @@ class RunInventoryUpdate(SourceControlMixin, BaseTask):
 
             paths = default.split(':')
             if env_key in env:
-                for path in env[env_key].split(':'):
-                    if path not in paths:
-                        paths = [env[env_key]] + paths
+                paths = list(dict.fromkeys(env[env_key].split(':') + paths))
             elif config_setting in config_values:
-                for path in config_values[config_setting].split(':'):
-                    if path not in paths:
-                        paths = [config_values[config_setting]] + paths
+                paths = list(dict.fromkeys(config_values[config_setting].split(':') + paths))
             paths = [os.path.join(CONTAINER_ROOT, folder)] + paths
             env[env_key] = os.pathsep.join(paths)
         if 'ANSIBLE_COLLECTIONS_PATH' in env:
