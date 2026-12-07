@@ -301,6 +301,9 @@ class TestSmartFilterKeyTransformForced:
             # a piece colliding with a JSONField lookup name stays a fact key
             # via the containment shape, never a parsed lookup
             ('ansible_facts__a__contains__exact=x', Q(**{"ansible_facts__contains": {"a": {"contains": "x"}}})),
+            # integer-like components are object keys in the containment form
+            # (PostgreSQL semantics), not array indexes
+            ('ansible_facts__devices__0__model=x', Q(**{"ansible_facts__contains": {"devices": {"0": {"model": "x"}}}})),
         ],
     )
     def test_forced_key_transform(self, mock_get_host_model, filter_string, q_expected):

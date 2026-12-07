@@ -239,6 +239,11 @@ class SmartFilter(object):
                 and pieces != ['']
                 and not any(piece.endswith('[]') for piece in pieces)
                 and not any(piece in models.JSONField.get_lookups() for piece in pieces)
+                # Integer-like components compile to array indexes in
+                # KeyTransform chains, where the containment form treats them
+                # as object keys — PostgreSQL (the reference behavior) keeps
+                # object-key semantics, so these paths stay on containment.
+                and not any(piece.isdigit() for piece in pieces)
             ):
                 return ('%s__%s' % (SmartFilter.SEARCHABLE_RELATIONSHIP, '__'.join(pieces)), v)
 
