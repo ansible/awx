@@ -263,3 +263,32 @@ class TestSmartFilterSearchExpansion:
         # the fact path survives: a KeyTransform chain (default on this
         # backend), never a relationship search over Host fields
         assert 'ansible_facts__a__search' in str(q)
+
+
+@mock.patch('awx.main.utils.filters.get_model', return_value=mockHost())
+class TestSmartFilterKeyTransformForced:
+    """The KeyTransform shape pinned regardless of the running backend's
+    feature flags — the default TestSmartFilterQueryFromString expectations
+    hold on sqlite (no containment support), not by accident of the test
+    database. Lookup-name collisions fall back to containment."""
+
+    @pytest.fixture(autouse=True)
+    def no_json_contains(self, monkeypatch):
+        from django.db import connection
+
+        monkeypatch.setattr(connection.features, 'supports_json_field_contains', False)
+
+    @pytest.mark.parametrize(
+        "filter_string,q_expected",
+        [
+            ('ansible_facts__a="true"', Q(**{"ansible_facts__a": "true"})),
+            ('ansible_facts__a__b__c="x"', Q(**{"ansible_facts__a__b__c": "x"})),
+            ('ansible_facts__a=null', Q(**{"ansible_facts__a": None})),
+            # a piece colliding with a JSONField lookup name stays a fact key
+            # via the containment shape, never a parsed lookup
+            ('ansible_facts__a__contains__exact=x', Q(**{"ansible_facts__contains": {"a": {"contains": "x"}}})),
+        ],
+    )
+    def test_forced_key_transform(self, mock_get_host_model, filter_string, q_expected):
+        q = SmartFilter.query_from_string(filter_string)
+        assert str(q) == str(q_expected)

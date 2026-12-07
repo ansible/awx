@@ -215,15 +215,24 @@ class SmartFilter(object):
             v = self.strip_quotes_json_logic(v)
 
             # Scalar and nested-object paths compile to the KeyTransform chain
-            # on backends without JSONField __contains support (SQL Server):
-            # mssql-django implements KeyTransform via JSON_VALUE/JSON_QUERY.
-            # Backends that support __contains (PostgreSQL, SQLite) keep it —
-            # on PostgreSQL the jsonb_path_ops GIN index on ansible_facts
-            # backs the containment operator, which extracted-key equality
-            # would bypass.
+            # on backends without JSONField __contains support (SQL Server and
+            # SQLite): mssql-django implements KeyTransform via
+            # JSON_VALUE/JSON_QUERY. Only PostgreSQL keeps __contains — the
+            # jsonb_path_ops GIN index on ansible_facts backs the containment
+            # operator, which extracted-key equality would bypass.
             from django.db import connection
 
-            if not connection.features.supports_json_field_contains and pieces and pieces != [''] and not any(piece.endswith('[]') for piece in pieces):
+            # Pieces colliding with JSONField lookup names (e.g. the fact key
+            # addressed by ansible_facts__a__contains__exact=x) must not be
+            # emitted as KeyTransform chains — Django would parse them as
+            # lookups instead of fact keys.
+            if (
+                not connection.features.supports_json_field_contains
+                and pieces
+                and pieces != ['']
+                and not any(piece.endswith('[]') for piece in pieces)
+                and not any(piece in models.JSONField.get_lookups() for piece in pieces)
+            ):
                 return ('%s__%s' % (SmartFilter.SEARCHABLE_RELATIONSHIP, '__'.join(pieces)), v)
 
             # Everything else — array-membership paths (the [] suffix means
