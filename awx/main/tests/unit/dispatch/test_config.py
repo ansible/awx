@@ -144,3 +144,48 @@ def test_pyodbc_connection_from_config_success_path(monkeypatch):
     fake_wrapper.ensure_connection.assert_called_once()
     fake_wrapper.validate_no_broken_transaction.assert_called_once()
     assert returned is fake_wrapper.connection
+
+
+def test_pyodbc_connection_from_config_accepts_mssql_python_driver(monkeypatch):
+    """mssql_python is the driver the mssql test (and default deployment)
+    settings configure — the factory must accept its Connection type even
+    where pyodbc is absent, pinning the import against upstream renames."""
+    import awx.main.dispatch.config as config_module
+
+    class FakeMssqlPythonConnection:
+        pass
+
+    fake_mssql_python = SimpleNamespace(Connection=FakeMssqlPythonConnection)
+    monkeypatch.setitem(sys.modules, "mssql_python", fake_mssql_python)
+    # pyodbc may or may not be importable in the test environment; force the
+    # mssql_python-only arm either way.
+    monkeypatch.setitem(sys.modules, "pyodbc", None)
+    fake_wrapper = mock.MagicMock()
+    fake_wrapper.vendor = "microsoft"
+    fake_wrapper.connection = FakeMssqlPythonConnection()
+    monkeypatch.setattr(config_module, "connections", {"default": fake_wrapper})
+
+    assert config_module.pyodbc_connection_from_config() is fake_wrapper.connection
+
+
+def test_pyodbc_connection_from_config_rejects_foreign_connection(monkeypatch):
+    """A connection that is neither pyodbc's nor mssql_python's must raise
+    rather than hand dispatcherd a connection it cannot use."""
+    import awx.main.dispatch.config as config_module
+
+    class NotAConnection:
+        pass
+
+    for pyodbc_present in (False, True):
+        if pyodbc_present:
+            monkeypatch.setitem(sys.modules, "pyodbc", SimpleNamespace(Connection=NotAConnection))
+        else:
+            monkeypatch.setitem(sys.modules, "pyodbc", None)
+        monkeypatch.delitem(sys.modules, "mssql_python", raising=False)
+        fake_wrapper = mock.MagicMock()
+        fake_wrapper.vendor = "microsoft"
+        fake_wrapper.connection = object()  # not any accepted driver type
+        monkeypatch.setattr(config_module, "connections", {"default": fake_wrapper})
+
+        with pytest.raises(TypeError, match="pyodbc or mssql_python driver"):
+            config_module.pyodbc_connection_from_config()

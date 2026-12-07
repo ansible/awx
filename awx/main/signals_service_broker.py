@@ -18,8 +18,11 @@ def setup_service_broker(**kwargs) -> None:
     """Set up the Service Broker on the default database.
 
     Does nothing unless the invocation follows forward migrations of the
-    default alias: a migration plan must be present, contain no rollbacks,
-    and name the default database. Provisioning failures propagate.
+    default alias: the signal must carry a ``plan`` kwarg (``flush`` emits
+    post_migrate without one) whose entries are all forward — a no-op
+    ``migrate`` (empty plan) still provisions, which is what makes the
+    ``--nomigrations`` test suite come up provisioned; provisioning is
+    idempotent. Provisioning failures propagate.
     """
     if 'plan' not in kwargs:
         # Called without a plan (e.g. flush) — nothing to provision after.

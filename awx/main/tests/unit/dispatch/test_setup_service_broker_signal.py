@@ -77,3 +77,19 @@ def test_receiver_propagates_provisioning_failure(provision):
     kwargs = _signal_kwargs()
     with pytest.raises(RuntimeError, match="provisioning failed"):
         setup_service_broker(**kwargs)
+
+
+@pytest.mark.django_db
+def test_receiver_is_connected_to_post_migrate():
+    """The receiver is wired to post_migrate for the main app config — the
+    connect() line in apps.py is what makes provisioning engage at all, and
+    every other test in this module invokes the receiver directly, so a
+    dropped connection would otherwise pass the whole suite."""
+    from django.db.models.signals import post_migrate
+
+    app_config = apps.get_app_config("main")
+    with mock.patch("awx.main.signals_service_broker.provision_service_broker") as provision:
+        # Fire the real signal exactly as Django's migrate command does; the
+        # other post_migrate receivers (contenttypes, auth) tolerate plan=.
+        post_migrate.send(sender=app_config, app_config=app_config, verbosity=0, interactive=False, using="default", plan=[])
+    provision.assert_called_once_with(using="default")

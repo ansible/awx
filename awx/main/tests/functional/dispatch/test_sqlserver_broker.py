@@ -31,7 +31,10 @@ def test_sqlserver_broker_round_trip(broker_config):
     registered listener — the mechanism settings-change propagation rides."""
     channel = f"smoke_{uuid.uuid4().hex}"
 
-    listener = Broker(broker_config, channels=[channel], wait_timeout_ms=100)
+    # wait_timeout_ms caps every _receive() wait (dispatcherd clamps the
+    # per-call argument to it), so it must carry the full receive budget:
+    # 100ms would turn the 15s waits below into polls that flake under load.
+    listener = Broker(broker_config, channels=[channel], wait_timeout_ms=15000)
     publisher = Broker(broker_config)
     try:
         listener.register()
@@ -57,7 +60,7 @@ def test_sqlserver_publish_through_awx_factory_is_transactional(broker_config):
 
     channel = f"txn_{uuid.uuid4().hex}"
 
-    listener = Broker(broker_config, channels=[channel], wait_timeout_ms=100)
+    listener = Broker(broker_config, channels=[channel], wait_timeout_ms=15000)
     listener.register()
     try:
         # A short-lived broker borrowing Django's live connection, exactly as
