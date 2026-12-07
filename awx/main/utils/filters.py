@@ -138,6 +138,17 @@ def get_model(name):
     return apps.get_model('main', name)
 
 
+def _is_int_like(piece):
+    """True when Django would compile this path component as an array index
+    rather than an object key — int() with ValueError fallback, matching
+    django.db.models.fields.json.compile_json_path."""
+    try:
+        int(piece)
+    except (ValueError, TypeError):
+        return False
+    return True
+
+
 class SmartFilter(object):
     SEARCHABLE_RELATIONSHIP = 'ansible_facts'
 
@@ -243,7 +254,10 @@ class SmartFilter(object):
                 # KeyTransform chains, where the containment form treats them
                 # as object keys — PostgreSQL (the reference behavior) keeps
                 # object-key semantics, so these paths stay on containment.
-                and not any(piece.isdigit() for piece in pieces)
+                # Django's own integer detection is int() with ValueError
+                # fallback (django.db.models.fields.json.compile_json_path),
+                # which accepts "+0" and "-1" — mirror it exactly.
+                and not any(_is_int_like(piece) for piece in pieces)
             ):
                 return ('%s__%s' % (SmartFilter.SEARCHABLE_RELATIONSHIP, '__'.join(pieces)), v)
 
