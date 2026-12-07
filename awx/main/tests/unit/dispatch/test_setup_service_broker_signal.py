@@ -74,5 +74,6 @@ def test_receiver_propagates_provisioning_failure(provision):
     """A provisioning failure fails migrate — the migration failure contract."""
     from awx.main.signals_service_broker import setup_service_broker
 
+    kwargs = _signal_kwargs()
     with pytest.raises(RuntimeError, match="provisioning failed"):
-        setup_service_broker(**_signal_kwargs())
+        setup_service_broker(**kwargs)
