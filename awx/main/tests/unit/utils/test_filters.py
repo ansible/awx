@@ -62,12 +62,20 @@ class mockHost:
     def __init__(self):
         print("Host mock created")
         self.objects = mockObjects()
-        fields = [Field(name='name'), Field(name='description'), Field(name='created_by', related_model=mockUser())]
+        fields = [Field(name='name'), Field(name='description'), Field(name='created_by', related_model=mockUser()), Field(name='ansible_facts_modified')]
         self._meta = Meta(fields=fields)
 
 
 @mock.patch('awx.main.utils.filters.get_model', return_value=mockHost())
 class TestSmartFilterQueryFromString:
+    # The KeyTransform expectations below hold on backends without JSONField
+    # containment support; force the flag so they hold on any test database.
+    @pytest.fixture(autouse=True)
+    def no_json_contains(self, monkeypatch):
+        from django.db import connection
+
+        monkeypatch.setattr(connection.features, 'supports_json_field_contains', False)
+
     @mock.patch(
         'ansible_base.rest_filters.rest_framework.field_lookup_backend.get_fields_from_path', lambda model, path, **kwargs: ([model], path)
     )  # disable field filtering, because a__b isn't a real Host field
@@ -254,6 +262,12 @@ class TestSmartFilterKeyTransformPaths:
 
 @mock.patch('awx.main.utils.filters.get_model', return_value=mockHost())
 class TestSmartFilterSearchExpansion:
+    @pytest.fixture(autouse=True)
+    def no_json_contains(self, monkeypatch):
+        from django.db import connection
+
+        monkeypatch.setattr(connection.features, 'supports_json_field_contains', False)
+
     """JSON fact paths never dispatch to relationship-search expansion, on any
     backend — ansible_facts__a__search addresses a fact key named 'search'."""
 
@@ -292,3 +306,40 @@ class TestSmartFilterKeyTransformForced:
     def test_forced_key_transform(self, mock_get_host_model, filter_string, q_expected):
         q = SmartFilter.query_from_string(filter_string)
         assert str(q) == str(q_expected)
+
+
+@mock.patch('awx.main.utils.filters.get_model', return_value=mockHost())
+class TestSmartFilterPrefixFields:
+    """Fields sharing the ansible_facts prefix (ansible_facts_modified) are
+    real Host fields, not JSON fact paths."""
+
+    @pytest.fixture(autouse=True)
+    def no_json_contains(self, monkeypatch):
+        from django.db import connection
+
+        monkeypatch.setattr(connection.features, 'supports_json_field_contains', False)
+
+    @pytest.mark.parametrize(
+        "filter_string,q_expected",
+        [
+            ('ansible_facts_modified=x', Q(**{"ansible_facts_modified": "x"})),
+            ('ansible_facts_modified__exact=x', Q(**{"ansible_facts_modified__exact": "x"})),
+        ],
+    )
+    def test_prefix_field_stays_a_host_field(self, mock_get_host_model, filter_string, q_expected):
+        q = SmartFilter.query_from_string(filter_string)
+        assert str(q) == str(q_expected)
+
+    def test_prefix_field_search_raises_unknown_relation(self, mock_get_host_model):
+        """With the real get_model, ansible_facts_modified is not a related
+        model, so the relationship search fails with an unknown-relation
+        error (mocked here selectively: only 'host' resolves)."""
+
+        def selective_get_model(name):
+            if name == 'host':
+                return mockHost()
+            raise LookupError('No related field named %s' % name)
+
+        with mock.patch('awx.main.utils.filters.get_model', side_effect=selective_get_model):
+            with pytest.raises(Exception):
+                SmartFilter.query_from_string('ansible_facts_modified__search=x')

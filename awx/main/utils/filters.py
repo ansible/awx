@@ -141,6 +141,13 @@ def get_model(name):
 class SmartFilter(object):
     SEARCHABLE_RELATIONSHIP = 'ansible_facts'
 
+    @classmethod
+    def _is_fact_path(cls, k):
+        """True for the searchable relationship itself or its JSON-path
+        children — not for fields that merely share the prefix (the Host model
+        has a real ansible_facts_modified DateTimeField)."""
+        return k == cls.SEARCHABLE_RELATIONSHIP or k.startswith(cls.SEARCHABLE_RELATIONSHIP + '__')
+
     class BoolOperand(object):
         def __init__(self, t):
             kwargs = dict()
@@ -158,7 +165,7 @@ class SmartFilter(object):
                 # this import is intentional here to avoid a circular import
                 from ansible_base.rest_filters.rest_framework.field_lookup_backend import FieldLookupBackend
 
-                if k.startswith(SmartFilter.SEARCHABLE_RELATIONSHIP):
+                if SmartFilter._is_fact_path(k):
                     # JSON-path keys (KeyTransform chains and the __contains
                     # fallback) anchor entirely on the searchable relationship;
                     # their path pieces were validated during conversion, and
@@ -189,7 +196,7 @@ class SmartFilter(object):
         '''
 
         def _json_path_to_contains(self, k, v):
-            if not k.startswith(SmartFilter.SEARCHABLE_RELATIONSHIP):
+            if not SmartFilter._is_fact_path(k):
                 v = self.strip_quotes_traditional_logic(v)
                 return (k, v)
 
@@ -290,7 +297,7 @@ class SmartFilter(object):
         def _expand_search(self, k, v):
             if 'search' not in k:
                 return None
-            if k != 'search' and k.startswith(SmartFilter.SEARCHABLE_RELATIONSHIP):
+            if k != 'search' and SmartFilter._is_fact_path(k):
                 # JSON fact paths (e.g. ansible_facts__a__search=x) address a
                 # fact key named 'search', not a relationship search.
                 return None
