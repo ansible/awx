@@ -222,3 +222,44 @@ class TestSmartFilterQueryFromString:
 #('facts__facts__arr[]="foo"', 1),
 #('facts__facts__arr_nested[]__a[]="foo"', 1),
 '''
+
+
+@mock.patch('awx.main.utils.filters.get_model', return_value=mockHost())
+class TestSmartFilterKeyTransformPaths:
+    """On backends without JSONField __contains support (SQL Server via
+    mssql-django), scalar fact paths compile to KeyTransform chains."""
+
+    @pytest.fixture(autouse=True)
+    def json_contains_supported(self, monkeypatch):
+        """PostgreSQL (and any backend with containment support) keeps the
+        GIN-index-backed __contains shape for scalar fact paths."""
+        from django.db import connection
+
+        monkeypatch.setattr(connection.features, 'supports_json_field_contains', True)
+
+    @pytest.mark.parametrize(
+        "filter_string,q_expected",
+        [
+            ('ansible_facts__a="true"', Q(**{"ansible_facts__contains": {"a": "true"}})),
+            ('ansible_facts__a__b__c="x"', Q(**{"ansible_facts__contains": {"a": {"b": {"c": "x"}}}})),
+            ('ansible_facts__a__b[]="x"', Q(**{"ansible_facts__contains": {"a": {"b": ["x"]}}})),
+            # a fact key literally named 'search' stays a fact path
+            ('ansible_facts__a__search=x', Q(**{"ansible_facts__contains": {"a": {"search": "x"}}})),
+        ],
+    )
+    def test_contains_query_generated_with_support(self, mock_get_host_model, filter_string, q_expected):
+        q = SmartFilter.query_from_string(filter_string)
+        assert str(q) == str(q_expected)
+
+
+@mock.patch('awx.main.utils.filters.get_model', return_value=mockHost())
+class TestSmartFilterSearchExpansion:
+    """JSON fact paths never dispatch to relationship-search expansion, on any
+    backend — ansible_facts__a__search addresses a fact key named 'search'."""
+
+    def test_fact_path_with_search_key_stays_a_fact_path(self, mock_get_host_model):
+        q = SmartFilter.query_from_string('ansible_facts__a__search=x')
+        assert 'name__icontains' not in str(q)
+        # the fact path survives: a KeyTransform chain (default on this
+        # backend), never a relationship search over Host fields
+        assert 'ansible_facts__a__search' in str(q)

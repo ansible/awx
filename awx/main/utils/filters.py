@@ -214,18 +214,21 @@ class SmartFilter(object):
 
             v = self.strip_quotes_json_logic(v)
 
-            # Scalar and nested-object paths compile to the KeyTransform chain,
-            # which every supported backend implements (PostgreSQL jsonb paths,
-            # SQLite json_extract, SQL Server JSON_VALUE/JSON_QUERY via
-            # mssql-django) — unlike JSONField __contains, which raises
-            # NotSupportedError on SQL Server.
-            if pieces and pieces != [''] and not any(piece.endswith('[]') for piece in pieces):
+            # Scalar and nested-object paths compile to the KeyTransform chain
+            # on backends without JSONField __contains support (SQL Server):
+            # mssql-django implements KeyTransform via JSON_VALUE/JSON_QUERY.
+            # Backends that support __contains (PostgreSQL, SQLite) keep it —
+            # on PostgreSQL the jsonb_path_ops GIN index on ansible_facts
+            # backs the containment operator, which extracted-key equality
+            # would bypass.
+            from django.db import connection
+
+            if not connection.features.supports_json_field_contains and pieces and pieces != [''] and not any(piece.endswith('[]') for piece in pieces):
                 return ('%s__%s' % (SmartFilter.SEARCHABLE_RELATIONSHIP, '__'.join(pieces)), v)
 
-            # Array-membership paths (the [] suffix means "array contains this
-            # value", not equality) keep the JSONField __contains shape:
-            # supported on PostgreSQL and SQLite, a documented tech-preview
-            # limitation on SQL Server.
+            # Everything else — array-membership paths (the [] suffix means
+            # "array contains this value", not equality) and backends with
+            # containment support — keeps the JSONField __contains shape.
             assembled_k = '%s__contains' % (SmartFilter.SEARCHABLE_RELATIONSHIP)
             assembled_v = None
 
@@ -277,6 +280,10 @@ class SmartFilter(object):
 
         def _expand_search(self, k, v):
             if 'search' not in k:
+                return None
+            if k != 'search' and k.startswith(SmartFilter.SEARCHABLE_RELATIONSHIP):
+                # JSON fact paths (e.g. ansible_facts__a__search=x) address a
+                # fact key named 'search', not a relationship search.
                 return None
 
             model, relation = None, None
