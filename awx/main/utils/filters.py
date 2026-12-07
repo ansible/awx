@@ -158,7 +158,14 @@ class SmartFilter(object):
                 # this import is intentional here to avoid a circular import
                 from ansible_base.rest_filters.rest_framework.field_lookup_backend import FieldLookupBackend
 
-                FieldLookupBackend().get_field_from_lookup(Host, k)
+                if k.startswith(SmartFilter.SEARCHABLE_RELATIONSHIP):
+                    # JSON-path keys (KeyTransform chains and the __contains
+                    # fallback) anchor entirely on the searchable relationship;
+                    # their path pieces were validated during conversion, and
+                    # the backend walker does not follow JSON transforms.
+                    FieldLookupBackend().get_field_from_lookup(Host, SmartFilter.SEARCHABLE_RELATIONSHIP)
+                else:
+                    FieldLookupBackend().get_field_from_lookup(Host, k)
                 kwargs[k] = v
                 self.result = Host.objects.filter(**kwargs)
 
@@ -205,6 +212,20 @@ class SmartFilter(object):
 
             pieces = k.split('__')
 
+            v = self.strip_quotes_json_logic(v)
+
+            # Scalar and nested-object paths compile to the KeyTransform chain,
+            # which every supported backend implements (PostgreSQL jsonb paths,
+            # SQLite json_extract, SQL Server JSON_VALUE/JSON_QUERY via
+            # mssql-django) — unlike JSONField __contains, which raises
+            # NotSupportedError on SQL Server.
+            if pieces and pieces != [''] and not any(piece.endswith('[]') for piece in pieces):
+                return ('%s__%s' % (SmartFilter.SEARCHABLE_RELATIONSHIP, '__'.join(pieces)), v)
+
+            # Array-membership paths (the [] suffix means "array contains this
+            # value", not equality) keep the JSONField __contains shape:
+            # supported on PostgreSQL and SQLite, a documented tech-preview
+            # limitation on SQL Server.
             assembled_k = '%s__contains' % (SmartFilter.SEARCHABLE_RELATIONSHIP)
             assembled_v = None
 
@@ -229,8 +250,6 @@ class SmartFilter(object):
 
                 last_v = new_v
                 last_kv = new_kv
-
-            v = self.strip_quotes_json_logic(v)
 
             if type(last_v) is list:
                 last_v.append(v)

@@ -82,8 +82,8 @@ class TestSmartFilterQueryFromString:
             ('a__b__c=true', Q(**{"a__b__c": True})),
             ('a__b__c=false', Q(**{"a__b__c": False})),
             ('a__b__c=null', Q(**{"a__b__c": None})),
-            ('ansible_facts__a="true"', Q(**{"ansible_facts__contains": {"a": "true"}})),
-            ('ansible_facts__a__exact="true"', Q(**{"ansible_facts__contains": {"a": "true"}})),
+            ('ansible_facts__a="true"', Q(**{"ansible_facts__a": "true"})),
+            ('ansible_facts__a__exact="true"', Q(**{"ansible_facts__a": "true"})),
             # ('"a__b\"__c"="true"', Q(**{u"a__b\"__c": "true"})),
             # ('a__b\"__c="true"', Q(**{u"a__b\"__c": "true"})),
         ],
@@ -119,7 +119,7 @@ class TestSmartFilterQueryFromString:
         "filter_string,q_expected",
         [
             ('(a=abc\u1f5e3def)', Q(**{"a": "abc\u1f5e3def"})),
-            ('(ansible_facts__a=abc\u1f5e3def)', Q(**{"ansible_facts__contains": {"a": "abc\u1f5e3def"}})),
+            ('(ansible_facts__a=abc\u1f5e3def)', Q(**{"ansible_facts__a": "abc\u1f5e3def"})),
         ],
     )
     def test_unicode(self, mock_get_host_model, filter_string, q_expected):
@@ -175,7 +175,7 @@ class TestSmartFilterQueryFromString:
         "filter_string,q_expected",
         [
             # ('a__b__c[]="true"', Q(**{u"a__b__c__contains": u"\"true\""})),
-            ('ansible_facts__a="true"', Q(**{"ansible_facts__contains": {"a": "true"}})),
+            ('ansible_facts__a="true"', Q(**{"ansible_facts__a": "true"})),
             # ('"a__b\"__c"="true"', Q(**{u"a__b\"__c": "true"})),
             # ('a__b\"__c="true"', Q(**{u"a__b\"__c": "true"})),
         ],
@@ -187,8 +187,8 @@ class TestSmartFilterQueryFromString:
     @pytest.mark.parametrize(
         "filter_string,q_expected",
         [
-            ('ansible_facts__a=null', Q(**{"ansible_facts__contains": {"a": None}})),
-            ('ansible_facts__c="null"', Q(**{"ansible_facts__contains": {"c": "\"null\""}})),
+            ('ansible_facts__a=null', Q(**{"ansible_facts__a": None})),
+            ('ansible_facts__c="null"', Q(ansible_facts__c='"null"')),
         ],
     )
     def test_contains_query_generated_null(self, mock_get_host_model, filter_string, q_expected):
@@ -208,7 +208,7 @@ class TestSmartFilterQueryFromString:
             ),
             (
                 'search=foo or ansible_facts__a=null',
-                Q(Q(**{"name__icontains": "foo"}) | Q(**{"description__icontains": "foo"})) | Q(**{"ansible_facts__contains": {"a": None}}),
+                Q(Q(**{"name__icontains": "foo"}) | Q(**{"description__icontains": "foo"})) | Q(**{"ansible_facts__a": None}),
             ),
         ],
     )
