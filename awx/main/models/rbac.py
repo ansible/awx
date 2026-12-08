@@ -830,11 +830,10 @@ _UNSET = object()
 def _sync_assignment_to_old_role(instance, delete=True, content_object=_UNSET):
     """Mirror a single new-RBAC assignment into the legacy Role.members / children m2m.
 
-    The legacy Role field is resolved from instance.role_definition.name, which DAB now
-    materializes on both the created and pre_delete signal instances, so this costs no query;
-    a role definition with no legacy equivalent has no field and is skipped. ``content_object``
-    is taken from DAB's content_objects when available; on the narrow path where DAB did not
-    supply it, pass _UNSET and it is dereferenced from the instance here.
+    The legacy Role field is resolved from instance.role_definition.name (materialized on the
+    signal instance, so no query); a role definition with no legacy equivalent is skipped.
+    content_object comes from DAB's content_objects; pass _UNSET on the narrow path where DAB
+    did not supply it and it is dereferenced from the instance here.
     """
     from awx.main.signals import disable_activity_stream
 
@@ -845,9 +844,7 @@ def _sync_assignment_to_old_role(instance, delete=True, content_object=_UNSET):
     with disable_activity_stream():
         with disable_rbac_sync():
             if content_object is _UNSET:
-                # Resolve straight off the assignment's own content_type/object_id (both cached
-                # on the row) rather than hopping through object_role - one lookup, not two. A
-                # missing object (e.g. mid cascade-delete) resolves to None, handled below.
+                # Resolve off the assignment's own content_type/object_id (both cached on the row).
                 content_object = instance.content_object
             if content_object is None:
                 # Object no longer resolvable (e.g. already deleted) — nothing to mirror.
@@ -887,20 +884,16 @@ def _record_role_assignment_activity_stream(instance, operation, content_objects
 
     changes = {'role_definition': instance.role_definition.name, actor_field: getattr(actor_obj, 'username', None) or str(actor_obj)}
 
-    # object1 names the ActivityStream relation we link the entry to (object2 is the actor),
-    # matching the convention used for legacy Role.members association entries so this reads
-    # e.g. "disassociated organization X from user Y". Defaults describe a global (singleton)
-    # role assignment with no content object; object-scoped assignments fill these in below.
+    # object1 names the ActivityStream relation the entry links to (object2 is the actor),
+    # matching the legacy Role.members convention. Defaults describe a global role assignment
+    # with no content object; object-scoped assignments fill these in below.
     activity_stream_cls = get_activity_stream_class()
     object1 = ''
     obj_rel = str(instance.role_definition_id)
 
-    # The object is linked only when DAB resolved it for us in content_objects. We never
-    # fetch it ourselves: that per-row fetch is exactly the regression this migration set out
-    # to remove (AAP-85842). On the narrow path where DAB does not supply it (a direct
-    # give_assignments / remove_assignments, or a global role) the entry is recorded with just
-    # the role and actor, without an object link. Because we only ever link an object DAB
-    # actually resolved, the m2m link can never reference a row that does not exist.
+    # The object is linked only when DAB resolved it in content_objects; we never fetch it
+    # ourselves — that per-row fetch is the regression this migration removes (AAP-85842). On the
+    # narrow path where DAB does not supply it, the entry is recorded with just role and actor.
     content_object = (content_objects or {}).get((instance.content_type_id, instance.object_id)) if instance.object_id else None
     if content_object is not None:
         object_type = camelcase_to_underscore(content_object.__class__.__name__)
@@ -931,20 +924,10 @@ def _record_role_assignment_activity_stream(instance, operation, content_objects
 def handle_dab_assignments_created(sender, assignments, content_objects=None, **kwargs):
     """Handle a batch of newly-created role assignments from the DAB bulk pipeline.
 
-    Fires once per bulk_give_permissions / give_assignments operation (and for the
-    interim-restored JWT/SSO claims path), only for rows that were actually created.
-    A single handler performs both jobs — the old-RBAC Role.members mirror and the
-    new-side activity-stream recording — so ordering stays deterministic: the old-RBAC
-    write happens inside disable_activity_stream()/disable_rbac_sync() (within
-    _sync_assignment_to_old_role), then the activity-stream entry is recorded once.
-
-    Replaces the former per-row post_save receivers sync_user_assignments_to_old_rbac_create
-    and record_role_assignment_activity_stream, which do not fire for bulk_create.
+    Fires once per operation, only for rows actually created. One handler does both jobs — the
+    old-RBAC Role.members mirror and the activity-stream recording — so ordering is deterministic.
+    Replaces the per-row post_save receivers, which do not fire for bulk_create.
     """
-    # Take the content objects straight from the DAB dict — we never fetch them ourselves
-    # (AAP-85842). The old-RBAC mirror falls back to a per-row lookup only on the narrow path
-    # where DAB did not supply the object (a direct give_assignments); the activity-stream
-    # recorder simply omits the object link there.
     dab_content_objects = content_objects or {}
 
     for instance in assignments:
@@ -956,18 +939,11 @@ def handle_dab_assignments_created(sender, assignments, content_objects=None, **
 def handle_dab_assignments_pre_delete(sender, assignments, content_objects=None, **kwargs):
     """Handle a batch of role assignments about to be removed by the DAB bulk pipeline.
 
-    Fires once per bulk_remove_permissions / remove_assignments operation, BEFORE the
-    rows are deleted, so every FK on each assignment (object_role, role_definition,
-    actor, content_object) is still readable. It fires ONLY on explicit assignment
-    removal, never on FK cascade (e.g. deleting an Organization), so the origin-filter
-    logic the old post_delete receivers needed to skip cascades is no longer required —
-    cascade cleanup of the old Role.members happens through the parent's own cascade.
-
-    Replaces the former per-row post_delete receivers sync_assignments_to_old_rbac_delete
-    and record_role_unassignment_activity_stream, which do not fire for queryset .delete().
+    Fires once per operation BEFORE the rows are deleted, so every FK on each assignment is still
+    readable. It fires ONLY on explicit removal, never on FK cascade, so the origin-filter logic
+    the old post_delete receivers needed to skip cascades is no longer required.
+    Replaces the per-row post_delete receivers, which do not fire for queryset .delete().
     """
-    # Same as the create side: content objects taken straight from the DAB dict rather than
-    # fetched here (AAP-85842).
     dab_content_objects = content_objects or {}
 
     for instance in assignments:
@@ -980,10 +956,8 @@ def handle_dab_assignments_pre_delete(sender, assignments, content_objects=None,
 m2m_changed.connect(sync_members_to_new_rbac, Role.members.through)
 m2m_changed.connect(sync_parents_to_new_rbac, Role.parents.through)
 
-# The DAB bulk assignment pipeline (bulk_give_permissions / bulk_remove_permissions and the
-# lower-level give_assignments / remove_assignments) creates and deletes rows with bulk_create
-# and queryset .delete(), which do not emit per-row post_save / post_delete. These two bulk
-# signals fire once per operation with the whole batch instead. Exactly one handler is connected
-# to each so a single pass does both the old-RBAC mirror and the activity-stream recording.
+# The DAB bulk assignment pipeline creates/deletes rows with bulk_create and queryset .delete(),
+# which emit no per-row post_save / post_delete. These two signals fire once per operation with
+# the whole batch; one handler each does both the old-RBAC mirror and the activity-stream record.
 dab_rbac_assignments_created.connect(handle_dab_assignments_created, dispatch_uid='awx_dab_assignments_created')
 dab_rbac_assignments_pre_delete.connect(handle_dab_assignments_pre_delete, dispatch_uid='awx_dab_assignments_pre_delete')
