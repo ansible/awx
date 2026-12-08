@@ -5,6 +5,7 @@ from awx.main.tasks.system import (
     _check_in_this_instance,
     _receptor_mesh_status,
     _register_missing_this_instance,
+    purge_old_stdout_files,
     update_inventory_computed_fields,
 )
 from awx.main.models import Inventory
@@ -125,3 +126,39 @@ def test_register_missing_this_instance_without_auto_deprovision(mock_logger, se
 
     assert _register_missing_this_instance() is None
     mock_logger.error.assert_called_once()
+
+
+def test_purge_old_stdout_files_missing_dir(mock_logger, settings, tmp_path):
+    missing_dir = tmp_path / 'missing_job_status'
+    settings.JOBOUTPUT_ROOT = str(missing_dir)
+
+    purge_old_stdout_files()
+
+    assert not missing_dir.exists()
+    mock_logger.debug.assert_not_called()
+
+
+@pytest.mark.parametrize('exc', [PermissionError('denied'), NotADirectoryError('not a dir')])
+def test_purge_old_stdout_files_propagates_other_errors(exc):
+    with patch('awx.main.tasks.system.os.listdir', side_effect=exc):
+        with pytest.raises(type(exc)):
+            purge_old_stdout_files()
+
+
+def test_purge_old_stdout_files_removes_only_expired_files(mock_logger, settings, tmp_path):
+    settings.JOBOUTPUT_ROOT = str(tmp_path)
+    settings.LOCAL_STDOUT_EXPIRE_TIME = 3600
+
+    expired_file = tmp_path / 'job-1-abc.out'
+    recent_file = tmp_path / 'job-2-def.out'
+    expired_file.write_text('old stdout')
+    recent_file.write_text('recent stdout')
+
+    ctimes = {str(expired_file): 100.0, str(recent_file): 999_900.0}
+    with patch('awx.main.tasks.system.time.time', return_value=1_000_000.0):
+        with patch('awx.main.tasks.system.os.path.getctime', side_effect=ctimes.__getitem__):
+            purge_old_stdout_files()
+
+    assert not expired_file.exists()
+    assert recent_file.exists()
+    mock_logger.debug.assert_called_once_with(f'Removing {expired_file}')
