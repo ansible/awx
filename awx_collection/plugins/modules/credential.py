@@ -210,6 +210,11 @@ from ..module_utils.controller_api import ControllerAPIModule
 
 
 def main():
+    """Create, update, or destroy Controller credentials via the API.
+
+    When state is absent and the named credential_type does not exist,
+    exit successfully because a credential cannot exist without its type.
+    """
     # Any additional arguments that are not fields of the item can be added here
     argument_spec = dict(
         name=dict(required=True),
