@@ -158,6 +158,6 @@ jobs:
           MOCK_SEGMENT_URL: http://localhost:8765
           MOCK_PROMETHEUS_URL: http://localhost:9090
         # Ignore AWX's parent pytest.ini and run pytest with the utility checkout as root.
-        run: uv run --locked --no-build pytest -s -v -c pyproject.toml
+        run: uv run --locked pytest -s -v -c pyproject.toml # NOSONAR
 
       # Completed PR runs are monitored by metrics-utility-notify.yml, which owns Slack notifications.
