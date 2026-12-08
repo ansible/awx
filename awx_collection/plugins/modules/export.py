@@ -121,11 +121,28 @@ import logging
 from ansible.module_utils.six.moves import StringIO
 from ..module_utils.awxkit import ControllerAWXKitModule
 
+_FALLBACK_EXPORTABLE_RESOURCES = (
+    'organizations',
+    'users',
+    'teams',
+    'credential_types',
+    'credentials',
+    'notification_templates',
+    'projects',
+    'inventory_sources',
+    'inventory',
+    'job_templates',
+    'workflow_job_templates',
+    'execution_environments',
+    'schedules',
+)
+
 try:
     from awxkit.api.pages.api import EXPORTABLE_RESOURCES
 
     HAS_EXPORTABLE_RESOURCES = True
 except ImportError:
+    EXPORTABLE_RESOURCES = _FALLBACK_EXPORTABLE_RESOURCES
     HAS_EXPORTABLE_RESOURCES = False
 
 
@@ -134,10 +151,11 @@ def main():
         all=dict(type='bool', default=False),
     )
 
-    # We are not going to raise an error here because the __init__ method of ControllerAWXKitModule will do that for us
-    if HAS_EXPORTABLE_RESOURCES:
-        for resource in EXPORTABLE_RESOURCES:
-            argument_spec[resource] = dict(type='list', elements='str')
+    # Keep the documented options in the argument spec even when awxkit is missing.
+    # Otherwise Ansible rejects a valid resource option before ControllerAWXKitModule
+    # can report the missing awxkit dependency.
+    for resource in EXPORTABLE_RESOURCES:
+        argument_spec[resource] = dict(type='list', elements='str')
 
     module = ControllerAWXKitModule(argument_spec=argument_spec)
 
