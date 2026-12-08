@@ -20,10 +20,12 @@ jobs:
     permissions:
       actions: read
       contents: read
+      issues: write
       pull-requests: read
 
     steps:
       - name: Notify Slack
+        id: slack
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPOSITORY: ${{ github.repository }}
@@ -31,11 +33,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
           SLACK_WEBHOOK: ${{ secrets.SLACK_METRICS_UTILITY_WEBHOOK_URL }}
         run: |
-          if [ -z "$SLACK_WEBHOOK" ]; then
-            echo "::warning::SLACK_METRICS_UTILITY_WEBHOOK_URL is not configured; skipping Slack notification"
-            exit 0
-          fi
-
+          echo "notified=false" >> "$GITHUB_OUTPUT"
           if ! RUN_JSON=$(gh api "repos/${REPOSITORY}/actions/runs/${RUN_ID}"); then
             echo "::warning::Unable to read workflow run ${RUN_ID}; skipping Slack notification"
             exit 0
@@ -68,6 +66,12 @@ jobs:
           PR_URL=$(jq -r '.html_url' <<< "$PR_JSON")
           PR_NUMBER=$(jq -r '.number' <<< "$PR_JSON")
           PR_TITLE=$(jq -r '.title' <<< "$PR_JSON")
+          echo "PR_NUMBER=$PR_NUMBER" >> "$GITHUB_ENV"
+
+          if [ -z "$SLACK_WEBHOOK" ]; then
+            echo "::warning::SLACK_METRICS_UTILITY_WEBHOOK_URL is not configured; skipping Slack notification"
+            exit 0
+          fi
 
           jq -n \
             --arg pr_url "$PR_URL" \
@@ -83,3 +87,46 @@ jobs:
           | curl -sS --fail-with-body -X POST "$SLACK_WEBHOOK" \
               -H 'Content-Type: application/json' \
               -d @-
+          echo "notified=true" >> "$GITHUB_OUTPUT"
+
+      - name: Comment on pull request
+        if: ${{ always() && env.PR_NUMBER != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ env.PR_NUMBER }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
+          TEAM_NOTIFIED: ${{ steps.slack.outputs.notified }}
+        run: |
+          MARKER='<!-- metrics-utility-failure -->'
+          if [ "$TEAM_NOTIFIED" = true ]; then
+            TEAM_MESSAGE='The metrics team has been notified in Slack.'
+          else
+            TEAM_MESSAGE='The Slack notification could not be sent because the webhook was unavailable.'
+          fi
+
+          COMMENT_BODY=$(cat <<EOF
+          $MARKER
+
+          :warning: **Metrics utility tests failed**
+
+          This change may affect metrics-utility's AWX schema compatibility. Please fix this if the change was unintentional. If it was intentional, please talk to the metrics team so we can assess the impact.
+
+          $TEAM_MESSAGE
+
+          [View the failed workflow run]($RUN_URL)
+          EOF
+          )
+
+          COMMENT_ID=$(gh api \
+            "repos/${REPOSITORY}/issues/${PR_NUMBER}/comments?per_page=100" \
+            | jq -r --arg marker "$MARKER" \
+              'map(select(.user.login == "github-actions[bot]" and (.body | contains($marker))))[0].id // empty')
+
+          if [ -n "$COMMENT_ID" ]; then
+            gh api --method PATCH "repos/${REPOSITORY}/issues/comments/${COMMENT_ID}" \
+              -f body="$COMMENT_BODY"
+          else
+            gh api --method POST "repos/${REPOSITORY}/issues/${PR_NUMBER}/comments" \
+              -f body="$COMMENT_BODY"
+          fi
