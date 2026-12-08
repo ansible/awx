@@ -67,9 +67,13 @@ def parse_requirement(reqt):
 def read_api_requirements(path):
     requirements = {}
     skip_pbr_license_check = False
-    for req_file in ['requirements.txt', 'requirements_git.txt']:
+    for req_file in ['requirements.txt']:
         fname = f'{path}/{req_file}'
         for reqt in parse_requirements(fname, session=''):
+            markers = parse_req_from_line(reqt.requirement, None).markers
+            if markers and not markers.evaluate():
+                # e.g. Windows- or PyPy-only entries in the universal uv export
+                continue
             name, version = parse_requirement(reqt)
             if name == 'ansible-runner':
                 skip_pbr_license_check = True

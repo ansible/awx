@@ -1,0 +1,23 @@
+---
+name: Requirements lock check
+on:
+  pull_request:
+    paths:
+      - 'requirements/**'
+      - 'Makefile'
+permissions:
+  contents: read
+jobs:
+  check-requirements:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository code
+        uses: actions/checkout@v4
+        with:
+          show-progress: false
+
+      - name: Install uv
+        run: python3 -m pip install --user uv==0.13.13
+
+      - name: Check uv.lock and exported requirements are up to date
+        run: make check_requirements
