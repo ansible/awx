@@ -61,7 +61,7 @@ def test_event_job_created_field_is_added_not_null_only_for_sql_server(model_nam
 
 @pytest.mark.parametrize(('model_name', 'field_name', 'parent_name'), EVENT_PARENTS)
 @pytest.mark.parametrize(('vendor', 'constraint'), [('microsoft', False), ('postgresql', True), ('sqlite', True)])
-def test_event_parent_has_no_physical_fk_on_sql_server(model_name, field_name, parent_name, vendor, constraint):
+def test_event_parent_alter_uses_backend_specific_constraint(model_name, field_name, parent_name, vendor, constraint):
     module = importlib.import_module('awx.main.migrations.0144_event_partitions')
     operation = next(
         operation
@@ -91,12 +91,17 @@ def test_event_parent_has_no_physical_fk_on_sql_server(model_name, field_name, p
     _, old_field, new_field = editor.alter_field.call_args.args
     assert old_field.db_constraint is True
     assert new_field.db_constraint is constraint
-    # Keep the shared model state unchanged, as for PostgreSQL's physical schema.
+    # The shared migration state describes the model, not backend-specific
+    # database constraints.
     assert to_state.apps.get_model('main', model_name)._meta.get_field(field_name).db_constraint is True
 
 
 @pytest.mark.parametrize(('model_name', 'field_name', 'parent_name'), EVENT_PARENTS)
-def test_reversing_sql_server_event_parent_alter_restores_previous_fk(model_name, field_name, parent_name):
+@pytest.mark.parametrize(
+    ('vendor', 'source_constraint'),
+    [('microsoft', False), ('postgresql', True), ('sqlite', True)],
+)
+def test_reversing_event_parent_alter_restores_previous_fk(model_name, field_name, parent_name, vendor, source_constraint):
     module = importlib.import_module('awx.main.migrations.0144_event_partitions')
     operation = next(
         operation
@@ -118,14 +123,18 @@ def test_reversing_sql_server_event_parent_alter_restores_previous_fk(model_name
     after = before.clone()
     operation.state_forwards('main', after)
     editor = MagicMock()
-    editor.connection.vendor = 'microsoft'
+    editor.connection.vendor = vendor
     editor.connection.alias = 'default'
 
     operation.database_backwards('main', editor, after, before)
 
     _, old_field, new_field = editor.alter_field.call_args.args
-    assert old_field.db_constraint is False
+    assert old_field.db_constraint is source_constraint
+    assert old_field.remote_field.on_delete is models.DO_NOTHING
     assert new_field.db_constraint is True
+    assert new_field.remote_field.on_delete is models.CASCADE
+    assert after.apps.get_model('main', model_name)._meta.get_field(field_name).db_constraint is True
+    assert before.apps.get_model('main', model_name)._meta.get_field(field_name).db_constraint is True
 
 
 @pytest.mark.parametrize('model_name', EVENT_MODELS)

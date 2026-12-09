@@ -84,6 +84,12 @@ class FakeAddField(migrations.AddField):
 
 
 class EventParentAlterField(migrations.AlterField):
+    # The migration state describes the model field, not each database's
+    # physical constraints. The event-to-parent relationship remains in the
+    # model, so keep db_constraint=True in that shared state. This helper
+    # changes a copy for SQL Server's schema operation: database_forwards()
+    # uses it as the target state, while database_backwards() uses it as the
+    # starting state when restoring the constraint.
     def _without_constraint(self, state, app_label):
         state = state.clone()
         field = state.models[app_label, self.model_name_lower].fields[self.name].clone()
@@ -93,15 +99,36 @@ class EventParentAlterField(migrations.AlterField):
 
     def database_forwards(self, app_label, schema_editor, from_state, to_state):
         if schema_editor.connection.vendor == 'microsoft':
-            # PostgreSQL's LIKE-created partitioned tables do not inherit the
-            # original table's foreign keys. Keep the shared state unchanged,
-            # but remove this physical constraint from SQL Server's base table.
+            # PostgreSQL creates new partitioned parent tables with LIKE.
+            # LIKE copies columns and indexes, but not foreign-key constraints.
+            # Because db_constraint is unchanged in Django's before-and-after
+            # field states, AlterField does not add the missing FK afterward.
+            # Job-event rows can therefore remain after a job is deleted, and
+            # cleanup_jobs later reclaims those orphaned rows.
+            #
+            # SQL Server keeps the existing event tables and their FKs. Those
+            # constraints would block deleting a parent while its event rows
+            # remain. Remove the FK so deletion and orphan cleanup can work the
+            # same way on SQL Server.
             to_state = self._without_constraint(to_state, app_label)
         super().database_forwards(app_label, schema_editor, from_state, to_state)
 
     def database_backwards(self, app_label, schema_editor, from_state, to_state):
         if schema_editor.connection.vendor == 'microsoft':
+            # The physical SQL Server table has no FK after the forward step,
+            # although the shared migration state still records db_constraint=True.
+            # Django passes that post-operation state as from_state on reversal.
+            # Make a copy describe the actual starting table; leave to_state
+            # unchanged because it is the earlier schema with the FK to restore.
             from_state = self._without_constraint(from_state, app_label)
+
+        # Calling super().database_backwards() would use AlterField's reverse
+        # implementation, which calls self.database_forwards(). Here, that
+        # would re-enter this class's SQL Server override and remove the FK
+        # from to_state too. The schema editor would then see no FK to restore.
+        # Django has already reversed the states, so call the base forward
+        # implementation directly to change the SQL Server table from no FK
+        # back to the earlier FK schema.
         super().database_forwards(app_label, schema_editor, from_state, to_state)
 
 
