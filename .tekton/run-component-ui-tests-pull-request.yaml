@@ -83,9 +83,10 @@ spec:
       value: "2"
 
     # Temporary AAP-100207 validation. Remove these overrides after the comparison.
-    # Keep aap-dev images and mapping fixed; use the validated UI prototype commit.
+    # Pin aap-dev after the metrics-service database deployment fix; use the
+    # validated UI prototype commit.
     - name: aap-dev-revision
-      value: "c2e01aa56831543a7134cd75487eb0085f8d0587"
+      value: "23b767f0a17412cf6c774df83ba033db42b5f1b3"
     - name: ui-revision
       value: "342e3bfcb7fa17841394422b0ccb840ef205d25e"
     # Temporary tagging-validation mode: incomplete per-test resource tags skip UI
