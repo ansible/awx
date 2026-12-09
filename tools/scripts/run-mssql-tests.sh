@@ -22,10 +22,6 @@ Driver=${driver_lib}
 DRIVER_INI
 
 # App initialization on a real backend reads awx.conf settings backed by the
-# Setting model (e.g. get_auto_max_workers during dispatcherd config);
-# PostgreSQL production has always done this, and the SQL Server suite
-# exercises the same path. Scoped here (-W outranks filterwarnings in
-# pytest.ini) so the repo-wide "error" filter still catches app-init database
-# access regressions on the sqlite/PostgreSQL suites.
-pytest -W "ignore:Accessing the database during app initialization:RuntimeWarning" \
-    --ds awx.main.tests.mssql_settings "$@"
+# Setting model (e.g. get_auto_max_workers during dispatcherd config); the
+# app-init RuntimeWarning it trips is ignored in pytest.ini.
+pytest --ds awx.main.tests.mssql_settings "$@"

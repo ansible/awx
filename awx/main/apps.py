@@ -62,17 +62,14 @@ class MainConfig(AppConfig):
 
         dispatcher_setup(config_dict)
 
-    def provision_service_broker_after_migrations(self, **kwargs):
-        """Provision dispatcherd's Service Broker objects after forward
-        migrations on SQL Server (no-op on every other backend)."""
-        from awx.main.signals_service_broker import setup_service_broker
-
-        setup_service_broker(**kwargs)
-
     def ready(self):
         super().ready()
 
         self.configure_dispatcherd()
         self.load_named_url_feature()
         pre_migrate.connect(self.check_db_requirement, sender=self)
-        post_migrate.connect(self.provision_service_broker_after_migrations, sender=self)
+        # Provisions the Service Broker after forward migrations on SQL
+        # Server (no-op on every other backend — see its docstring).
+        from awx.main.signals_service_broker import setup_service_broker
+
+        post_migrate.connect(setup_service_broker, sender=self)
