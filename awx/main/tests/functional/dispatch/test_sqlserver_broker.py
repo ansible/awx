@@ -10,17 +10,20 @@ import json
 import uuid
 
 import pytest
-from django.db import connection
+from django.db import connection, transaction
 
+from awx.main.dispatch.config import get_dispatcherd_config, pyodbc_connection_from_config
+
+# dispatcherd's sqlserver broker imports pyodbc/aioodbc at its module scope, so
+# the collect-time skip checks must run before that import (the awx imports
+# above carry no driver dependencies and can stay at the top of the file).
 pytest.importorskip("pyodbc", exc_type=ImportError)
 pytest.importorskip("aioodbc")
-from dispatcherd.brokers.sqlserver import Broker  # noqa: E402 — import after optional dependency checks
+from dispatcherd.brokers.sqlserver import Broker  # noqa: E402
 
 
 @pytest.fixture(scope="module")
 def broker_config():
-    from awx.main.dispatch.config import get_dispatcherd_config
-
     return get_dispatcherd_config()["brokers"]["sqlserver"]["config"]
 
 
@@ -54,10 +57,6 @@ def test_sqlserver_publish_through_awx_factory_is_transactional(broker_config):
     """The configured publisher factory returns Django's connection:
     publish-on-commit, rollback-retracts — the property task dispatch
     relies on for transactional correctness."""
-    from django.db import transaction
-
-    from awx.main.dispatch.config import pyodbc_connection_from_config
-
     channel = f"txn_{uuid.uuid4().hex}"
 
     listener = Broker(broker_config, channels=[channel], wait_timeout_ms=15000)
