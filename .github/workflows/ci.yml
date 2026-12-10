@@ -180,6 +180,89 @@ jobs:
           test-result-files: >-
             ${{ steps.make-run.outputs.test-result-files }}
 
+  mssql-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      awx_ci_mssql:
+        image: mcr.microsoft.com/mssql/server:2025-latest
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: YourStrong!Passw0rd
+        ports:
+          - 1433:1433
+        options: --name awx_ci_mssql
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          show-progress: false
+
+      - name: Build awx_devel image for running checks
+        uses: ./.github/actions/awx_devel_image
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          private-github-key: ${{ secrets.PRIVATE_GITHUB_KEY }}
+
+      - name: Wait for SQL Server to accept connections
+        run: >-
+          timeout 120 bash -c
+          'until docker exec awx_ci_mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -Q "SELECT 1" -b > /dev/null 2>&1; do sleep 2; done'
+          && echo "SQL Server is ready"
+        env:
+          MSSQL_SA_PASSWORD: YourStrong!Passw0rd
+
+      # Known mssql baseline (ANSTRAT-1887 tech preview) — each entry cites its
+      # tracking item; anything failing that is NOT on this list fails the job.
+      # - test_smart_inventory + test_inventory JSON __contains entries:
+      #   removed when ansible/awx#16846 merges (KeyTransform rewrite).
+      # - test_search_on_notification_configuration_is_prevented: __regex is
+      #   unsupported on mssql (C-5) — Phase 3 API documentation item.
+      # - test_change_JT_no_start_perm: SQL Server unique indexes treat NULLs
+      #   as equal; violates ujt_hard_name_constraint test data — Phase 3
+      #   filtered-index decision.
+      # - test_cleantext_mixin: module fixtures are mssql-incompatible,
+      #   pre-existing.
+      - name: Run the test suite against SQL Server
+        run: make mssql-test TESTS="$MSSQL_TEST_TARGETS"
+        env:
+          MSSQL_SA_PASSWORD: YourStrong!Passw0rd
+          AWX_TEST_DB_PORT: '1433'
+          PYTEST_ADDOPTS: >-
+            --create-db
+            --cov --cov-report=xml:reports/coverage.xml
+            --junitxml=reports/junit.xml
+          MSSQL_TEST_TARGETS: >-
+            awx/main/tests
+            --deselect awx/main/tests/functional/api/test_smart_inventory.py::test_host_filter_ansible_facts_exact
+            --deselect awx/main/tests/functional/api/test_smart_inventory.py::test_host_filter_unicode
+            --deselect awx/main/tests/functional/api/test_smart_inventory.py::test_urlencode_host_filter
+            --deselect awx/main/tests/functional/api/test_inventory.py::test_host_filter_ansible_facts_exact
+            --deselect awx/main/tests/functional/api/test_inventory.py::test_host_filter_unicode
+            --deselect awx/main/tests/functional/api/test_inventory.py::test_urlencode_host_filter
+            --deselect awx/main/tests/functional/api/test_notifications.py::test_search_on_notification_configuration_is_prevented
+            --deselect awx/main/tests/functional/rbac/test_rbac_workflow.py::TestWorkflowJobTemplateNodeAccess::test_change_JT_no_start_perm
+            --deselect awx/main/tests/functional/models/test_cleantext_mixin.py
+
+      - name: Inject PR number into coverage.xml
+        if: >-
+          !cancelled()
+          && github.event_name == 'pull_request'
+        run: |
+          if [ -f "reports/coverage.xml" ]; then
+            sed -i '2i<!-- PR ${{ github.event.pull_request.number }} -->' reports/coverage.xml
+            echo "Injected PR number ${{ github.event.pull_request.number }} into coverage.xml"
+          fi
+
+      - name: Upload test artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-test-artifacts-mssql
+          path: |
+            reports/coverage.xml
+            reports/junit.xml
+          retention-days: 5
+
   dev-env:
     runs-on: ubuntu-latest
     timeout-minutes: 60

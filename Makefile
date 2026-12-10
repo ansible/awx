@@ -277,6 +277,7 @@ MSSQL_TEST_IMAGE ?= ghcr.io/ansible/awx_devel:devel
 TESTS ?= awx/main/tests/functional/models/test_host_metric.py
 mssql-test:
 	docker run --rm --network host -e MSSQL_SA_PASSWORD \
+		-e AWX_TEST_DB_HOST -e AWX_TEST_DB_PORT -e PYTEST_ADDOPTS \
 		-v $(shell pwd):/awx_devel/:Z --workdir=/awx_devel --entrypoint bash \
 		$(MSSQL_TEST_IMAGE) tools/scripts/run-mssql-tests.sh $(TESTS)
 
