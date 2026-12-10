@@ -59,7 +59,7 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           workflow: CI
           run_id: ${{ github.event.workflow_run.id }}
-          pattern: api-test-artifacts
+          pattern: api-test-artifacts*
 
       # Extract PR metadata from workflow_run event
       - name: Set PR metadata and prepare files for analysis
@@ -232,7 +232,7 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           workflow: CI
           run_id: ${{ github.event.workflow_run.id }}
-          pattern: api-test-artifacts
+          pattern: api-test-artifacts*
 
       - name: Print SonarCloud Analysis Summary
         env:
