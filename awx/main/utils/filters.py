@@ -259,7 +259,23 @@ class SmartFilter(object):
                 # which accepts "+0" and "-1" — mirror it exactly.
                 and not any(_is_int_like(piece) for piece in pieces)
             ):
-                return ('%s__%s' % (SmartFilter.SEARCHABLE_RELATIONSHIP, '__'.join(pieces)), v)
+                key = '%s__%s' % (SmartFilter.SEARCHABLE_RELATIONSHIP, '__'.join(pieces))
+                if v is None:
+                    # Unquoted null. KeyTransformExact would compare against
+                    # the *string* 'null' (JSONExact maps None to its JSON
+                    # encoding), which inverts the result on these backends:
+                    # JSON_VALUE returns SQL NULL for a JSON null, so the
+                    # comparison matches hosts whose fact is the string
+                    # "null" and never hosts whose fact is JSON null. Emit
+                    # __isnull instead, so the query matches JSON null (and,
+                    # as a documented widening, missing keys) and never the
+                    # string "null" — matching PostgreSQL's JSON-null-only
+                    # containment for every host PostgreSQL would include.
+                    # Nested caveat: for chains like a__b__isnull the backend
+                    # also matches when any ancestor level is missing or is
+                    # not an object; PostgreSQL containment stays exact there.
+                    return ('%s__isnull' % key, True)
+                return (key, v)
 
             # Everything else — array-membership paths (the [] suffix means
             # "array contains this value", not equality) and backends with
