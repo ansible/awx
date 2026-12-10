@@ -76,3 +76,52 @@ async def test_handler_never_raises():
     await manager.handle_heartbeat_message(json.dumps({"action": "offline", "hostname": "web-two", "ip": "10.0.0.9"}))
 
     manager.cleanup_offline_host.assert_awaited_once_with("web-two")
+
+
+def make_broker_stub(snapshot, responded, suspected_stale):
+    broker = mock.MagicMock()
+    broker.probe = mock.AsyncMock(
+        return_value={
+            "snapshot": snapshot,
+            "responded": responded,
+            "suspected_stale": suspected_stale,
+        }
+    )
+    broker.aretire = mock.AsyncMock()
+    return broker
+
+
+@pytest.mark.asyncio
+async def test_probe_retires_only_stale_wsrelay_registrations():
+    manager = make_manager()
+    broker = make_broker_stub(
+        snapshot=[
+            {"instance_id": "a", "channels": ["web_ws_heartbeat"]},
+            {"instance_id": "b", "channels": ["web_ws_heartbeat"]},
+            {"instance_id": "c", "channels": ["tower_broadcast_all"]},
+        ],
+        responded=["b"],
+        # "c" is suspected stale but never subscribed to the heartbeat
+        # channel — it is the dispatch service's registration and must
+        # not be retired by wsrelay's startup cleanup.
+        suspected_stale=["a", "c"],
+    )
+
+    await manager.retire_stale_registrations(broker)
+
+    broker.probe.assert_awaited_once()
+    broker.aretire.assert_awaited_once_with(["a"])
+
+
+@pytest.mark.asyncio
+async def test_probe_retires_nothing_when_clean():
+    manager = make_manager()
+    broker = make_broker_stub(
+        snapshot=[{"instance_id": "a", "channels": ["web_ws_heartbeat"]}],
+        responded=["a"],
+        suspected_stale=[],
+    )
+
+    await manager.retire_stale_registrations(broker)
+
+    broker.aretire.assert_not_awaited()
