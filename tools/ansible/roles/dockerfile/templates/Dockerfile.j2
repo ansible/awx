@@ -205,11 +205,14 @@ RUN dnf install -y epel-next-release && dnf install -y inotify-tools && dnf remo
 # Copy app from builder
 COPY --from=builder /var/lib/awx /var/lib/awx
 
+{% if not (build_dev|bool or kube_dev|bool) %}
 # Register the MS ODBC driver (SQL Server tech preview) with unixODBC; the
-# venv copied above provides the mssql-python-odbc driver library.
+# venv copied above provides the mssql-python-odbc driver library. Dev and
+# kube-dev images skip the mssql requirements layer (test containers install
+# it on demand via run-mssql-tests.sh), so they skip the registration too.
 COPY tools/scripts/register_msodbc_driver.sh /tmp/register_msodbc_driver.sh
 RUN bash /tmp/register_msodbc_driver.sh && rm -f /tmp/register_msodbc_driver.sh
-
+{% endif %}
 RUN ln -s /var/lib/awx/venv/awx/bin/awx-manage /usr/bin/awx-manage
 
 {% if build_dev|bool %}
