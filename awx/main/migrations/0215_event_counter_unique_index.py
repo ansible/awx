@@ -62,7 +62,10 @@ class Migration(migrations.Migration):
         ),
         # Replace the old non-unique index, including its indexes on existing partitions.
         # Those existing partitions will have no counter index until cleanup drops them.
-        migrations.RemoveIndex(
+        # On PostgreSQL this is Django's standard DROP INDEX; the db-aware variant only
+        # differs on SQLite (tests), where earlier table rewrites already dropped this
+        # index, so there is nothing to drop.
+        dbawaremigrations.RemoveIndex(
             model_name='jobevent',
             name='main_jobeve_job_id_51c382_idx',
         ),
