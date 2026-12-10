@@ -22,6 +22,7 @@ from awx.main.analytics.broadcast_websocket import (
     RelayWebsocketStats,
     RelayWebsocketStatsManager,
 )
+from awx.main.dispatch import pg_bus_conn
 
 logger = logging.getLogger('awx.main.wsrelay')
 
@@ -32,6 +33,39 @@ def _is_mssql() -> bool:
     from awx.main.dispatch.config import MSSQL_ENGINE
 
     return settings.DATABASES["default"]["ENGINE"] == MSSQL_ENGINE
+
+
+def publish_ws_heartbeat(payload: str, *, new_connection: bool = True) -> None:
+    """Publish a web_ws_heartbeat beacon on the configured database vendor.
+
+    PostgreSQL keeps the pg_notify path and its connection semantics
+    exactly: a fresh connection per loop beacon (``new_connection=True``,
+    the default) and Django-connection reuse for the SIGTERM offline
+    notice (``new_connection=False``).
+
+    On SQL Server there is no raw NOTIFY transport — the channel only exists as
+    dispatcherd registrations — so each beacon rides a short-lived
+    publish-only broker with no registration (which is what makes it
+    usable from the SIGTERM handler). Publishing on a broker-owned
+    autocommit connection is the deliberate divergence from the task
+    dispatch publisher's Django-connection factory: the beacon is outside
+    transactions today on PostgreSQL and needs no publish-on-commit
+    semantics. An empty recipient list during a wsrelay restart window
+    drops the beacon — the same loss profile as pg_notify with no
+    attached listener, and benign for a repeating beacon.
+    """
+    if _is_mssql():
+        from ansible_base.lib.mssql.notify import get_sql_server_notify_conn_string
+        from dispatcherd.brokers.sqlserver import Broker
+
+        broker = Broker({"connection_string": get_sql_server_notify_conn_string()})
+        try:
+            broker.broadcast(HEARTBEAT_CHANNEL, payload)
+        finally:
+            broker.close()
+    else:
+        with pg_bus_conn(new_connection=new_connection) as conn:
+            conn.notify(HEARTBEAT_CHANNEL, payload)
 
 
 def wrap_broadcast_msg(group, message: str):

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import types
 from unittest import mock
 
 import pytest
@@ -187,3 +188,74 @@ async def async_gen(messages, pre_sleep=0):
     for message in messages:
         yield message
     await asyncio.sleep(3600)
+
+
+def test_publish_pg_keeps_notifier():
+    """The PostgreSQL publish path keeps pg_bus_conn's semantics exactly:
+    fresh connection per beacon in the loop, Django-connection reuse for
+    the SIGTERM offline notice."""
+    from awx.main.wsrelay import publish_ws_heartbeat
+
+    with mock.patch("awx.main.wsrelay._is_mssql", return_value=False), mock.patch("awx.main.wsrelay.pg_bus_conn") as factory:
+        conn = mock.MagicMock()
+        factory.return_value.__enter__.return_value = conn
+
+        publish_ws_heartbeat('{"beacon": 1}')
+
+        factory.assert_called_once_with(new_connection=True)
+        conn.notify.assert_called_once_with(HEARTBEAT_CHANNEL, '{"beacon": 1}')
+
+        publish_ws_heartbeat('{"bye": 1}', new_connection=False)
+
+        assert factory.call_args_list[-1] == mock.call(new_connection=False)
+        conn.notify.assert_called_with(HEARTBEAT_CHANNEL, '{"bye": 1}')
+        assert conn.notify.call_count == 2
+
+
+def _stub_broker_module():
+    module = types.ModuleType("dispatcherd.brokers.sqlserver")
+    module.Broker = mock.MagicMock()
+    return module
+
+
+def test_publish_mssql_broadcasts_and_closes():
+    """On SQL Server each beacon rides a short-lived publish-only broker;
+    an empty recipient list (wsrelay restart window) is not an error."""
+    import sys
+
+    from awx.main.wsrelay import publish_ws_heartbeat
+
+    module = _stub_broker_module()
+    with (
+        mock.patch("awx.main.wsrelay._is_mssql", return_value=True),
+        mock.patch("ansible_base.lib.mssql.notify.get_sql_server_notify_conn_string", return_value="Server=x;Database=y"),
+        mock.patch.dict(sys.modules, {"dispatcherd.brokers.sqlserver": module}),
+    ):
+        broker = module.Broker.return_value
+        broker.broadcast.return_value = []
+
+        publish_ws_heartbeat('{"beacon": 1}')
+
+        module.Broker.assert_called_once_with({"connection_string": "Server=x;Database=y"})
+        broker.broadcast.assert_called_once_with(HEARTBEAT_CHANNEL, '{"beacon": 1}')
+        broker.close.assert_called_once()
+
+
+def test_publish_mssql_close_on_broadcast_error():
+    import sys
+
+    from awx.main.wsrelay import publish_ws_heartbeat
+
+    module = _stub_broker_module()
+    with (
+        mock.patch("awx.main.wsrelay._is_mssql", return_value=True),
+        mock.patch("ansible_base.lib.mssql.notify.get_sql_server_notify_conn_string", return_value="Server=x;Database=y"),
+        mock.patch.dict(sys.modules, {"dispatcherd.brokers.sqlserver": module}),
+    ):
+        broker = module.Broker.return_value
+        broker.broadcast.side_effect = Exception("send failed")
+
+        with pytest.raises(Exception, match="send failed"):
+            publish_ws_heartbeat('{"beacon": 1}')
+
+        broker.close.assert_called_once()
