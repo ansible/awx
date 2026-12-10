@@ -24,6 +24,8 @@ from awx.main.analytics.broadcast_websocket import (
 
 logger = logging.getLogger('awx.main.wsrelay')
 
+HEARTBEAT_CHANNEL = "web_ws_heartbeat"
+
 
 def wrap_broadcast_msg(group, message: str):
     # TODO: Maybe wrap as "group","message" so that we don't need to
@@ -227,50 +229,58 @@ class WebSocketRelayManager(object):
         # hostname -> ip
         self.known_hosts: Dict[str, str] = dict()
 
+    async def handle_heartbeat_message(self, message: str):
+        """Process one raw heartbeat payload — vendor-agnostic.
+
+        Both transports feed this the payload unchanged; it never raises:
+        a bad payload or a bookkeeping failure is logged and absorbed so
+        the receive loop outlives any single malformed beacon.
+        """
+        try:
+            try:
+                payload = json.loads(message)
+            except json.JSONDecodeError:
+                logmsg = "Failed to decode message from ws_heartbeat channel"
+                if logger.isEnabledFor(logging.DEBUG):
+                    logmsg = "{} {}".format(logmsg, message)
+                logger.warning(logmsg)
+                return
+
+            # Skip if the message comes from the same host we are running on
+            # In this case, we'll be sharing a redis, no need to relay.
+            if payload.get("hostname") == self.local_hostname:
+                hostname = payload.get("hostname")
+                logger.debug(f"Received a heartbeat request for {hostname}. Skipping as we use redis for local host.")
+                return
+
+            action = payload.get("action")
+
+            if action in ("online", "offline"):
+                hostname = payload.get("hostname")
+                ip = payload.get("ip") or hostname  # try back to hostname if ip isn't supplied
+                if ip is None:
+                    logger.warning(f"Received invalid {action} ws_heartbeat, missing hostname and ip: {payload}")
+                    return
+                logger.debug(f"Web host {hostname} ({ip}) {action} heartbeat received.")
+
+            if action == "online":
+                self.known_hosts[hostname] = ip
+            elif action == "offline":
+                await self.cleanup_offline_host(hostname)
+        except Exception as e:
+            # This catch-all is the same as the one above. asyncio will eat the exception
+            # but we want to know about it.
+            logger.exception(f"ws_heartbeat handling exception: {e}")
+
     async def on_ws_heartbeat(self, conn):
-        await conn.execute("LISTEN web_ws_heartbeat")
+        await conn.execute(f"LISTEN {HEARTBEAT_CHANNEL}")
         async for notif in conn.notifies():
             if notif is None:
                 continue
-            try:
-                if not notif.payload or notif.channel != "web_ws_heartbeat":
-                    logger.warning(f"Unexpected channel or missing payload. {notif.channel}, {notif.payload}")
-                    continue
-
-                try:
-                    payload = json.loads(notif.payload)
-                except json.JSONDecodeError:
-                    logmsg = "Failed to decode message from pg_notify channel `web_ws_heartbeat`"
-                    if logger.isEnabledFor(logging.DEBUG):
-                        logmsg = "{} {}".format(logmsg, notif.payload)
-                    logger.warning(logmsg)
-                    continue
-
-                # Skip if the message comes from the same host we are running on
-                # In this case, we'll be sharing a redis, no need to relay.
-                if payload.get("hostname") == self.local_hostname:
-                    hostname = payload.get("hostname")
-                    logger.debug(f"Received a heartbeat request for {hostname}. Skipping as we use redis for local host.")
-                    continue
-
-                action = payload.get("action")
-
-                if action in ("online", "offline"):
-                    hostname = payload.get("hostname")
-                    ip = payload.get("ip") or hostname  # try back to hostname if ip isn't supplied
-                    if ip is None:
-                        logger.warning(f"Received invalid {action} ws_heartbeat, missing hostname and ip: {payload}")
-                        continue
-                    logger.debug(f"Web host {hostname} ({ip}) {action} heartbeat received.")
-
-                if action == "online":
-                    self.known_hosts[hostname] = ip
-                elif action == "offline":
-                    await self.cleanup_offline_host(hostname)
-            except Exception as e:
-                # This catch-all is the same as the one above. asyncio will eat the exception
-                # but we want to know about it.
-                logger.exception(f"on_ws_heartbeat exception: {e}")
+            if not notif.payload or notif.channel != HEARTBEAT_CHANNEL:
+                logger.warning(f"Unexpected channel or missing payload. {notif.channel}, {notif.payload}")
+                continue
+            await self.handle_heartbeat_message(notif.payload)
 
     async def cleanup_offline_host(self, hostname):
         """
