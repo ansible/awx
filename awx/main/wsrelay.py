@@ -282,6 +282,35 @@ class WebSocketRelayManager(object):
                 continue
             await self.handle_heartbeat_message(notif.payload)
 
+    async def retire_stale_registrations(self, broker):
+        """Retire registrations left behind by dead wsrelays.
+
+        A SIGKILL'd wsrelay leaves its Service Broker registration; the
+        database cannot know the process died, so every heartbeat keeps
+        accumulating queue rows for it indefinitely — dispatcherd ships no
+        auto-reaper. Probing here is safe for this channel specifically:
+        heartbeats recur every few seconds and every broker receive path
+        auto-answers probe envelopes, so a live wsrelay always responds;
+        non-response means dead.
+
+        Retirements are filtered to rows subscribed to the heartbeat
+        channel so the dispatch service's own registrations can never be
+        touched, and this runs before our own `aprocess_notify` starts, so
+        it cannot retire itself. Accepted residual: a peer wsrelay that is
+        mid-registration when a probe closes can be retired — its receive
+        loop then raises ConnectionError, the process exits and supervisord
+        restarts it clean.
+        """
+        result = await broker.probe(timeout=5.0)
+        stale = [
+            row['instance_id']
+            for row in result.get('snapshot', [])
+            if HEARTBEAT_CHANNEL in (row.get('channels') or []) and row['instance_id'] in result.get('suspected_stale', ())
+        ]
+        if stale:
+            logger.info(f"Retiring stale ws_heartbeat registrations: {stale}")
+            await broker.aretire(stale)
+
     async def cleanup_offline_host(self, hostname):
         """
         Given a hostname, try to cancel its task/connection and remove it from
