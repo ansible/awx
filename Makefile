@@ -204,6 +204,13 @@ requirements_awx: virtualenv_awx
 requirements_awx_dev:
 	$(VENV_BASE)/awx/bin/pip install -r requirements/requirements_dev.txt
 
+## Install the SQL Server requirements layer (wheels only — includes the
+## mssql-python driver and the MS ODBC driver it ships, plus dispatcherd's
+## sqlserver extra). Used by the runtime image build; test and dev images
+## install it via tools/scripts/run-mssql-tests.sh instead.
+requirements_awx_mssql: virtualenv_awx
+	$(VENV_BASE)/awx/bin/pip install $(PIP_OPTIONS) --only-binary :all: -r requirements/requirements_mssql.txt
+
 requirements: requirements_awx
 
 requirements_dev: requirements_awx requirements_awx_dev
