@@ -105,3 +105,26 @@ class TestHostSummaryFields:
 
         assert 'last_job' not in d
         assert 'last_job_host_summary' not in d
+
+
+@pytest.mark.django_db
+def test_job_host_summary_bulk_create_ignore_conflicts_mixed_batch():
+    inventory = Inventory.objects.create(name='jhs-inv')
+    job = Job.objects.create(inventory=inventory, name='jhs-job')
+    ts = now()  # bulk_create bypasses save(), so timestamps are set explicitly like the production call site
+    existing = JobHostSummary.objects.create(job=job, host_name='existing', ok=7)
+    existing_pk = existing.pk
+
+    JobHostSummary.objects.bulk_create(
+        [
+            JobHostSummary(created=ts, modified=ts, job=job, host_name='existing', ok=99),
+            JobHostSummary(created=ts, modified=ts, job=job, host_name='new1', ok=1),
+            JobHostSummary(created=ts, modified=ts, job=job, host_name='new2', ok=2),
+        ],
+        ignore_conflicts=True,
+    )
+
+    assert sorted(JobHostSummary.objects.filter(job=job).values_list('host_name', flat=True)) == ['existing', 'new1', 'new2']
+    # pre-existing row is the same row (not deleted and re-inserted) and unchanged
+    row = JobHostSummary.objects.get(job=job, host_name='existing')
+    assert (row.pk, row.ok) == (existing_pk, 7)

@@ -65,7 +65,7 @@ class Command(BaseCommand):
                     public_galaxy_credential, _ = Credential.objects.get_or_create(
                         name='Ansible Galaxy',
                         managed=True,
-                        credential_type=CredentialType.objects.get(kind='galaxy'),
+                        credential_type=CredentialType.objects.get(namespace='galaxy_api_token'),
                         inputs={'url': 'https://galaxy.ansible.com/'},
                     )
                     o.galaxy_credentials.add(public_galaxy_credential)

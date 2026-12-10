@@ -3,7 +3,7 @@
 import awx.main.models.notifications
 from django.db import migrations, models
 
-from ._sqlite_helper import dbawaremigrations
+from ._vendor_aware import dbawaremigrations
 
 
 class Migration(migrations.Migration):
@@ -92,7 +92,7 @@ class Migration(migrations.Migration):
         # needed while we are at it, so that new rows don't hit
         # IntegrityError.  We'll do the data migration out-of-band
         # using a task.
-        migrations.RunSQL(  # Already nullable
+        dbawaremigrations.RunSQL(  # Already nullable
             "ALTER TABLE main_activitystream RENAME deleted_actor TO deleted_actor_old;",
             state_operations=[
                 migrations.RemoveField(
@@ -100,6 +100,9 @@ class Migration(migrations.Migration):
                     name='deleted_actor',
                 ),
             ],
+            sqlite_sql="ALTER TABLE main_activitystream RENAME deleted_actor TO deleted_actor_old",
+            mssql_sql="EXEC sp_rename 'main_activitystream.deleted_actor', 'deleted_actor_old';",
+            mssql_reverse_sql="EXEC sp_rename 'main_activitystream.deleted_actor_old', 'deleted_actor';",
         ),
         migrations.AddField(
             model_name='activitystream',
@@ -112,6 +115,7 @@ class Migration(migrations.Migration):
             ALTER TABLE main_activitystream ALTER COLUMN setting_old DROP NOT NULL;
             """,
             sqlite_sql="ALTER TABLE main_activitystream RENAME setting TO setting_old",
+            mssql_sql="EXEC sp_rename 'main_activitystream.setting', 'setting_old'; ALTER TABLE main_activitystream ALTER COLUMN setting_old nvarchar(max) NULL;",
             state_operations=[
                 migrations.RemoveField(
                     model_name='activitystream',
@@ -130,6 +134,7 @@ class Migration(migrations.Migration):
             ALTER TABLE main_job ALTER COLUMN survey_passwords_old DROP NOT NULL;
             """,
             sqlite_sql="ALTER TABLE main_job RENAME survey_passwords TO survey_passwords_old",
+            mssql_sql="EXEC sp_rename 'main_job.survey_passwords', 'survey_passwords_old'; ALTER TABLE main_job ALTER COLUMN survey_passwords_old nvarchar(max) NULL;",
             state_operations=[
                 migrations.RemoveField(
                     model_name='job',
@@ -148,6 +153,7 @@ class Migration(migrations.Migration):
             ALTER TABLE main_joblaunchconfig ALTER COLUMN char_prompts_old DROP NOT NULL;
             """,
             sqlite_sql="ALTER TABLE main_joblaunchconfig RENAME char_prompts TO char_prompts_old",
+            mssql_sql="EXEC sp_rename 'main_joblaunchconfig.char_prompts', 'char_prompts_old'; ALTER TABLE main_joblaunchconfig ALTER COLUMN char_prompts_old nvarchar(max) NULL;",
             state_operations=[
                 migrations.RemoveField(
                     model_name='joblaunchconfig',
@@ -165,7 +171,8 @@ class Migration(migrations.Migration):
             ALTER TABLE main_joblaunchconfig RENAME survey_passwords TO survey_passwords_old;
             ALTER TABLE main_joblaunchconfig ALTER COLUMN survey_passwords_old DROP NOT NULL;
             """,
-            sqlite_sql="ALTER TABLE main_joblaunchconfig RENAME survey_passwords TO survey_passwords_old;",
+            sqlite_sql="ALTER TABLE main_joblaunchconfig RENAME survey_passwords TO survey_passwords_old",
+            mssql_sql="EXEC sp_rename 'main_joblaunchconfig.survey_passwords', 'survey_passwords_old'; ALTER TABLE main_joblaunchconfig ALTER COLUMN survey_passwords_old nvarchar(max) NULL;",
             state_operations=[
                 migrations.RemoveField(
                     model_name='joblaunchconfig',
@@ -184,6 +191,7 @@ class Migration(migrations.Migration):
             ALTER TABLE main_notification ALTER COLUMN body_old DROP NOT NULL;
             """,
             sqlite_sql="ALTER TABLE main_notification RENAME body TO body_old",
+            mssql_sql="EXEC sp_rename 'main_notification.body', 'body_old'; ALTER TABLE main_notification ALTER COLUMN body_old nvarchar(max) NULL;",
             state_operations=[
                 migrations.RemoveField(
                     model_name='notification',
@@ -202,6 +210,7 @@ class Migration(migrations.Migration):
             ALTER TABLE main_unifiedjob ALTER COLUMN job_env_old DROP NOT NULL;
             """,
             sqlite_sql="ALTER TABLE main_unifiedjob RENAME job_env TO job_env_old",
+            mssql_sql="EXEC sp_rename 'main_unifiedjob.job_env', 'job_env_old'; ALTER TABLE main_unifiedjob ALTER COLUMN job_env_old nvarchar(max) NULL;",
             state_operations=[
                 migrations.RemoveField(
                     model_name='unifiedjob',
@@ -220,6 +229,7 @@ class Migration(migrations.Migration):
             ALTER TABLE main_workflowjob ALTER COLUMN char_prompts_old DROP NOT NULL;
             """,
             sqlite_sql="ALTER TABLE main_workflowjob RENAME char_prompts TO char_prompts_old",
+            mssql_sql="EXEC sp_rename 'main_workflowjob.char_prompts', 'char_prompts_old'; ALTER TABLE main_workflowjob ALTER COLUMN char_prompts_old nvarchar(max) NULL;",
             state_operations=[
                 migrations.RemoveField(
                     model_name='workflowjob',
@@ -238,6 +248,7 @@ class Migration(migrations.Migration):
             ALTER TABLE main_workflowjob ALTER COLUMN survey_passwords_old DROP NOT NULL;
             """,
             sqlite_sql="ALTER TABLE main_workflowjob RENAME survey_passwords TO survey_passwords_old",
+            mssql_sql="EXEC sp_rename 'main_workflowjob.survey_passwords', 'survey_passwords_old'; ALTER TABLE main_workflowjob ALTER COLUMN survey_passwords_old nvarchar(max) NULL;",
             state_operations=[
                 migrations.RemoveField(
                     model_name='workflowjob',
@@ -256,6 +267,7 @@ class Migration(migrations.Migration):
             ALTER TABLE main_workflowjobnode ALTER COLUMN char_prompts_old DROP NOT NULL;
             """,
             sqlite_sql="ALTER TABLE main_workflowjobnode RENAME char_prompts TO char_prompts_old",
+            mssql_sql="EXEC sp_rename 'main_workflowjobnode.char_prompts', 'char_prompts_old'; ALTER TABLE main_workflowjobnode ALTER COLUMN char_prompts_old nvarchar(max) NULL;",
             state_operations=[
                 migrations.RemoveField(
                     model_name='workflowjobnode',
@@ -274,6 +286,7 @@ class Migration(migrations.Migration):
             ALTER TABLE main_workflowjobnode ALTER COLUMN survey_passwords_old DROP NOT NULL;
             """,
             sqlite_sql="ALTER TABLE main_workflowjobnode RENAME survey_passwords TO survey_passwords_old",
+            mssql_sql="EXEC sp_rename 'main_workflowjobnode.survey_passwords', 'survey_passwords_old'; ALTER TABLE main_workflowjobnode ALTER COLUMN survey_passwords_old nvarchar(max) NULL;",
             state_operations=[
                 migrations.RemoveField(
                     model_name='workflowjobnode',

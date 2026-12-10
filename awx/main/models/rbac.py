@@ -15,6 +15,7 @@ from crum import impersonate
 
 # Django
 from django.db import models, transaction, connection
+from django.db.models import Exists, OuterRef
 from django.db.models.signals import m2m_changed, post_save, post_delete
 from django.dispatch import receiver
 from django.contrib.auth import get_user_model
@@ -26,6 +27,7 @@ from django.apps import apps
 from django.conf import settings
 
 # Ansible_base app
+from ansible_base.lib.fields import BoundedTextField
 from ansible_base.rbac.models import RoleDefinition, RoleUserAssignment, RoleTeamAssignment
 from ansible_base.rbac.sync import maybe_reverse_sync_assignment, maybe_reverse_sync_unassignment, maybe_reverse_sync_role_definition
 from ansible_base.rbac import permission_registry
@@ -170,7 +172,7 @@ class Role(models.Model):
         ordering = ("content_type", "object_id")
 
     role_field = models.TextField(null=False)
-    singleton_name = models.TextField(null=True, default=None, db_index=True, unique=True)
+    singleton_name = BoundedTextField(null=True, default=None, db_index=True, unique=True, sql_server_max_length=255)
     parents = models.ManyToManyField('Role', related_name='children')
     implicit_parents = models.TextField(null=False, default='[]')
     ancestors = models.ManyToManyField(
@@ -463,8 +465,9 @@ class Role(models.Model):
         if settings.ANSIBLE_BASE_ROLE_SYSTEM_ACTIVATED:
             from ansible_base.rbac.models import RoleEvaluation
 
-            q = RoleEvaluation.objects.filter(role__in=user.has_roles.all()).values_list('object_id', 'content_type_id').query
-            return roles_qs.extra(where=[f'(object_id,content_type_id) in ({q})'])
+            # Correlated EXISTS rather than a row-value IN: (a, b) IN (subquery) is invalid T-SQL
+            evaluations = RoleEvaluation.objects.filter(role__in=user.has_roles.all())
+            return roles_qs.filter(Exists(evaluations.filter(object_id=OuterRef('object_id'), content_type_id=OuterRef('content_type_id'))))
 
         return roles_qs.filter(
             id__in=RoleAncestorEntry.objects.filter(
@@ -508,7 +511,7 @@ class RoleAncestorEntry(models.Model):
 
     descendent = models.ForeignKey(Role, null=False, on_delete=models.CASCADE, related_name='+')
     ancestor = models.ForeignKey(Role, null=False, on_delete=models.CASCADE, related_name='+')
-    role_field = models.TextField(null=False)
+    role_field = BoundedTextField(null=False, sql_server_max_length=255)
     content_type_id = models.PositiveIntegerField(null=False)
     object_id = models.PositiveIntegerField(null=False)
 

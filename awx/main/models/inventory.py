@@ -23,6 +23,7 @@ from django.db.models import Q, Subquery, OuterRef
 # REST Framework
 from rest_framework.exceptions import ParseError
 
+from ansible_base.lib.mssql.bulk import MSSQLSafeManager
 from ansible_base.lib.utils.models import prevent_search
 
 # AWX
@@ -506,6 +507,8 @@ class SmartInventoryMembership(BaseModel):
     inventory = models.ForeignKey('Inventory', related_name='+', on_delete=models.CASCADE)
     host = models.ForeignKey('Host', related_name='+', on_delete=models.CASCADE)
 
+    objects = MSSQLSafeManager()
+
 
 class Host(CommonModelNameNotUnique, RelatedJobsMixin):
     """
@@ -875,7 +878,7 @@ class HostMetric(models.Model):
     )
     used_in_inventories = models.IntegerField(null=True, help_text=_('How many inventories contain this host'))
 
-    objects = models.Manager()
+    objects = MSSQLSafeManager()
     active_objects = HostMetricActiveManager()
 
     def get_absolute_url(self, request=None):

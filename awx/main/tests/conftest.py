@@ -34,6 +34,28 @@ def pytest_unconfigure(config):
     del sys._called_from_test
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _mssql_read_committed_snapshot(request, django_db_blocker):
+    """Enable READ_COMMITTED_SNAPSHOT on the SQL Server test database.
+
+    Gives SQL Server PostgreSQL-like read-committed semantics (readers do not
+    block writers). No-op on sqlite/postgresql: the engine is checked before
+    django_db_setup is requested, so non-mssql runs never build the test database
+    just because of this fixture. The blocker is lifted because this runs outside
+    any django_db test context.
+    """
+    if settings.DATABASES['default']['ENGINE'] != 'ansible_base.backends.mssql':
+        return
+
+    request.getfixturevalue('django_db_setup')
+
+    from django.db import connection
+
+    with django_db_blocker.unblock():
+        with connection.cursor() as cursor:
+            cursor.execute(f"ALTER DATABASE [{connection.settings_dict['NAME']}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE")
+
+
 @pytest.fixture
 def mock_access():
     @contextmanager
@@ -218,9 +240,13 @@ def mock_me():
 
 
 @pytest.fixture
-def me_inst():
-    "Inserts an instance to the database for Instance.objects.me(), and goes ahead and mocks it in"
-    inst = Instance.objects.create(hostname='local_node', uuid='00000000-0000-0000-0000-000000000000')
+def me_inst(settings):
+    """Inserts an instance to the database for Instance.objects.me(), and goes ahead and mocks it in.
+
+    Its hostname is settings.CLUSTER_HOST_ID, as it is outside tests, where me() looks the row up
+    by CLUSTER_HOST_ID. Code that compares a job's controller_node with CLUSTER_HOST_ID relies on it.
+    """
+    inst = Instance.objects.create(hostname=settings.CLUSTER_HOST_ID, uuid='00000000-0000-0000-0000-000000000000')
     me_mock = mock.MagicMock(return_value=inst)
     with mock.patch.object(Instance.objects, 'me', me_mock):
         yield inst

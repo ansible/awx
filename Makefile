@@ -28,8 +28,9 @@ TEST_DIRS ?= awx/main/tests/unit awx/main/tests/functional awx/conf/tests
 PARALLEL_TESTS ?= -n auto
 # collection integration test directories (defaults to all)
 COLLECTION_TEST_TARGET ?=
-# Python version for ansible-test (must be 3.11, 3.12, or 3.13)
-ANSIBLE_TEST_PYTHON_VERSION ?= 3.13
+# Python version, declared once in .github/python-version (must be 3.11, 3.12, or 3.13 for ansible-test)
+PYTHON_VERSION_TARGET := $(shell cat .github/python-version)
+ANSIBLE_TEST_PYTHON_VERSION ?= $(PYTHON_VERSION_TARGET)
 # args for collection install
 COLLECTION_PACKAGE ?= awx
 COLLECTION_NAMESPACE ?= awx
@@ -119,6 +120,7 @@ GIT_COMMON_DIR := $(shell git rev-parse --git-common-dir 2>/dev/null || echo .gi
 .PHONY: awx-link clean clean-tmp clean-venv requirements requirements_dev \
 	update_requirements upgrade_requirements update_requirements_dev \
 	docker_update_requirements docker_upgrade_requirements docker_update_requirements_dev \
+	mssql stop-mssql \
 	develop refresh adduser migrate dbchange \
 	receiver test test_unit test_coverage coverage_html \
 	sdist \
@@ -136,8 +138,8 @@ clean-dist:
 
 clean-schema:
 	rm -rf swagger.json
-	rm -rf schema.json
-	rm -rf reference-schema.json
+	rm -rf openapi.yaml
+	rm -rf reference-schema.yaml
 
 clean-languages:
 	rm -f $(I18N_FLAG_FILE)
@@ -237,6 +239,48 @@ docker_update_requirements_dev:
 	@echo "Running dev requirements updater..."
 	AWX_DOCKER_CMD='make update_requirements_dev' $(MAKE) docker-runner
 	@echo "Dev requirements update complete!"
+
+## Start a local SQL Server 2025 container for the tech preview test suite.
+# Test settings: awx.main.tests.mssql_settings (127.0.0.1:14433, sa, password
+# from MSSQL_SA_PASSWORD, default YourStrong!Passw0rd). Collation matches what
+# AWX expects (case-sensitive). Export MSSQL_SA_PASSWORD to override it — the
+# value passes through verbatim, and it must be exported for the test container
+# too. On Docker Engine < 28.0.0, loopback-published ports can be reachable
+# from the local L2 network: don't use the default password on untrusted networks.
+#
+# Run the suite against it with `make mssql-test` (see that target).
+mssql:
+	@if docker ps -q -f name=^awx_mssql$$ | grep -q .; then \
+		echo "awx_mssql container is already running"; \
+	elif docker ps -aq -f name=^awx_mssql$$ | grep -q .; then \
+		echo "Starting existing awx_mssql container"; \
+		docker start awx_mssql; \
+	else \
+		echo "Creating new awx_mssql container"; \
+		docker run -d --name awx_mssql -p 127.0.0.1:14433:1433 \
+			-e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD="$${MSSQL_SA_PASSWORD:-YourStrong!Passw0rd}" \
+			-e MSSQL_COLLATION=Latin1_General_100_CS_AS \
+			mcr.microsoft.com/mssql/server:2025-latest; \
+	fi
+	@echo "Waiting for SQL Server to be healthy..."
+	@timeout 90 bash -c 'until docker exec awx_mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$${MSSQL_SA_PASSWORD:-YourStrong!Passw0rd}" -C -Q "SELECT 1" -b > /dev/null 2>&1; do sleep 1; done' && echo "SQL Server is ready"
+
+## Stop and remove the local SQL Server container (fresh database on next start).
+stop-mssql:
+	-docker rm -f awx_mssql
+
+## Run the test suite against the local SQL Server container (see `make mssql`),
+## in a one-shot awx_devel container like CI's docker-runner. TESTS defaults to a
+## small known-good module; pass TESTS="awx/main/tests/..." to run more. Export
+## MSSQL_SA_PASSWORD if the container was created with a non-default password.
+MSSQL_TEST_IMAGE ?= ghcr.io/ansible/awx_devel:devel
+TESTS ?= awx/main/tests/functional/models/test_host_metric.py
+mssql-test:
+	docker run --rm --network host -e MSSQL_SA_PASSWORD \
+		-v $(shell pwd):/awx_devel/:Z --workdir=/awx_devel --entrypoint bash \
+		$(MSSQL_TEST_IMAGE) -c \
+		"dnf install -y -q unixODBC && pip install -q -r requirements/requirements_mssql.txt && \
+		 pytest --ds awx.main.tests.mssql_settings $(TESTS)"
 
 ## "Install" awx package in development mode.
 develop:
@@ -369,13 +413,7 @@ genschema: awx-link reports
 	@if [ "$(VENV_BASE)" ]; then \
 		. $(VENV_BASE)/awx/bin/activate; \
 	fi; \
-	$(MANAGEMENT_COMMAND) spectacular --format openapi-json --file schema.json
-
-genschema-yaml: awx-link reports
-	@if [ "$(VENV_BASE)" ]; then \
-		. $(VENV_BASE)/awx/bin/activate; \
-	fi; \
-	$(MANAGEMENT_COMMAND) spectacular --format openapi --file schema.yaml
+	$(MANAGEMENT_COMMAND) spectacular --format openapi --file openapi.yaml
 
 check: format
 
@@ -605,14 +643,14 @@ awx-tui:
 SCHEMA_DIFF_BASE_FOLDER ?= awx
 SCHEMA_DIFF_BASE_BRANCH ?= devel
 detect-schema-change: genschema
-	curl https://s3.amazonaws.com/awx-public-ci-files/$(SCHEMA_DIFF_BASE_FOLDER)/$(SCHEMA_DIFF_BASE_BRANCH)/schema.json -o reference-schema.json
+	curl https://s3.amazonaws.com/awx-public-ci-files/$(SCHEMA_DIFF_BASE_FOLDER)/$(SCHEMA_DIFF_BASE_BRANCH)/openapi.yaml -o reference-schema.yaml
 	# Ignore differences in whitespace with -b
 	# diff exits with 1 when files differ - capture but don't fail
-	-diff -u -b reference-schema.json schema.json
+	-diff -u -b reference-schema.yaml openapi.yaml
 
 validate-openapi-schema: genschema
-	@echo "Validating OpenAPI schema from schema.json..."
-	@python3 -c "from openapi_spec_validator import validate; import json; spec = json.load(open('schema.json')); validate(spec); print('✓ Schema is valid')"
+	@echo "Validating OpenAPI schema from openapi.yaml..."
+	@python3 -c "from openapi_spec_validator import validate; import yaml; spec = yaml.safe_load(open('openapi.yaml')); validate(spec); print('✓ Schema is valid')"
 
 docker-compose-clean: awx/projects
 	$(DOCKER_COMPOSE) -f tools/docker-compose/_sources/docker-compose.yml rm -sf
@@ -671,7 +709,7 @@ VERSION:
 	@echo "awx: $(VERSION)"
 
 PYTHON_VERSION:
-	@echo "$(subst python,,$(PYTHON))"
+	@echo "$(PYTHON_VERSION_TARGET)"
 
 .PHONY: version-for-buildyml
 version-for-buildyml:
