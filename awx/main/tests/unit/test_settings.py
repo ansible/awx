@@ -80,7 +80,14 @@ def test_merge_application_name():
 
 @pytest.mark.parametrize(
     'dab_default,file_interval,env_interval,expected',
-    [(None, None, None, 900), (30, None, None, 30), (None, 1800, None, 1800), (None, None, 3600, 3600), (None, 1800, 3600, 3600)],
+    [
+        (None, None, None, 900),
+        (30, None, None, 30),
+        ('missing', None, None, 900),
+        (None, 1800, None, 1800),
+        (None, None, 3600, 3600),
+        (None, 1800, 3600, 3600),
+    ],
 )
 def test_resource_sync_interval(tmp_path, dab_default, file_interval, env_interval, expected):
     """Resolve the schedule after DAB defaults, config files, and environment overrides load."""
@@ -108,7 +115,9 @@ original_defaults = dynaconf_helpers.get_mergeable_dab_settings
 
 def get_dab_defaults(settings):
     defaults = original_defaults(settings)
-    if dab_default is not None and 'RESOURCE_SYNC_INTERVAL_SECONDS' in defaults:
+    if dab_default == 'missing':
+        defaults.pop('RESOURCE_SYNC_INTERVAL_SECONDS', None)
+    elif dab_default is not None and 'RESOURCE_SYNC_INTERVAL_SECONDS' in defaults:
         defaults['RESOURCE_SYNC_INTERVAL_SECONDS'] = dab_default
     return defaults
 
@@ -116,9 +125,9 @@ with patch.object(dynaconf_helpers, 'get_mergeable_dab_settings', get_dab_defaul
     from django.conf import settings
     task = 'awx.main.tasks.system.periodic_resource_sync'
     print(json.dumps({
-        'setting': settings.RESOURCE_SYNC_INTERVAL_SECONDS,
+        'setting': getattr(settings, 'RESOURCE_SYNC_INTERVAL_SECONDS', None),
         'schedule': settings.DISPATCHER_SCHEDULE,
-        'snapshot_interval': settings.DEFAULTS_SNAPSHOT['RESOURCE_SYNC_INTERVAL_SECONDS'],
+        'snapshot_interval': settings.DEFAULTS_SNAPSHOT.get('RESOURCE_SYNC_INTERVAL_SECONDS'),
         'snapshot_schedule': settings.DEFAULTS_SNAPSHOT['DISPATCHER_SCHEDULE'][task]['schedule'],
     }))
 '''
@@ -136,8 +145,9 @@ with patch.object(dynaconf_helpers, 'get_mergeable_dab_settings', get_dab_defaul
     sync_task = 'awx.main.tasks.system.periodic_resource_sync'
     interval = schedule[sync_task]['schedule']
     assert type(interval) is int
-    assert data['setting'] == expected
+    assert data['setting'] == (None if dab_default == 'missing' else expected)
     assert interval == expected
-    assert data['snapshot_interval'] == data['snapshot_schedule'] == (900 if dab_default is None else dab_default)
+    assert data['snapshot_interval'] == (None if dab_default == 'missing' else 900 if dab_default is None else dab_default)
+    assert data['snapshot_schedule'] == (900 if dab_default in (None, 'missing') else dab_default)
     assert schedule[sync_task]['task'] == sync_task
     assert schedule['awx.main.tasks.system.awx_periodic_scheduler']['schedule'] == 30
