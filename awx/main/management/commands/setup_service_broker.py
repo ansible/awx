@@ -53,7 +53,10 @@ _ADD_ROLE_MEMBER_SQL = "ALTER ROLE {role} ADD MEMBER {member}"
 # containers run migrate at the same time). The resource name is distinct
 # from dispatcherd's internal 'dispatcherd_setup' lock, which
 # Broker.setup_database takes on its own connection — sharing the name
-# would self-deadlock.
+# would self-deadlock. A pod waiting on this lock while another pod runs the
+# first-time ALTER DATABASE ... WITH ROLLBACK IMMEDIATE can have its session
+# terminated; its migrate fails and self-heals on restart — an accepted
+# residual carried over from the gateway design.
 SERVICE_BROKER_LOCK_RESOURCE = "awx_service_broker_provision"
 SERVICE_BROKER_LOCK_TIMEOUT_MS = 300_000
 SERVICE_BROKER_LOCK_MODE = "Exclusive"
@@ -149,9 +152,8 @@ def _apply_database_settings(connection) -> None:
     the pre-check finds the setting missing — a re-run against an
     already-provisioned database must be a no-op. READ_COMMITTED_SNAPSHOT
     matters because SQL Server's default READ COMMITTED blocks readers
-    behind writers, unlike PostgreSQL's MVCC — without it, gateway requests
-    hang behind concurrent writes (observed as uWSGI harakiri and 502s
-    under ATF load).
+    behind writers, unlike PostgreSQL's MVCC — without it, requests can
+    hang behind concurrent writes under heavy load.
     """
     db_name = connection.settings_dict["NAME"]
     with connection.cursor() as cursor:
