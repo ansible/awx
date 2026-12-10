@@ -429,9 +429,13 @@ def test_host_filter_facts_exact_match_sets(hosts_with_facts, get, admin_user, h
 @pytest.mark.django_db
 def test_host_filter_facts_unquoted_null_never_matches_the_string_null(hosts_with_facts, get, admin_user):
     """ansible_facts__retention=null addresses a JSON null, never the string
-    "null": the string-valued host must never match, on any backend. The
-    JSON-null host always matches; hosts without the key also match on
-    KeyTransform backends (a documented widening vs PostgreSQL containment).
+    "null": the string-valued host must never match, on any backend. What else
+    matches is backend-defined (documented divergence):
+    - PostgreSQL keeps containment and matches the JSON-null host only.
+    - SQL Server (KeyTransform __isnull via JSON_VALUE) matches JSON null
+      plus hosts missing the key.
+    - SQLite (Django core's JSON_TYPE-based isnull) matches hosts missing
+      the key only — Django deliberately excludes JSON null there.
     """
     from django.db import connection
 
@@ -439,13 +443,12 @@ def test_host_filter_facts_unquoted_null_never_matches_the_string_null(hosts_wit
     assert response.status_code == 200
     names = get_host_names(response)
     assert 'facts-string-null' not in names
-    assert 'facts-null' in names
-    if connection.features.supports_json_field_contains:
+    if connection.features.supports_json_field_contains:  # PostgreSQL
         assert names == ['facts-null']
-    else:
-        # sqlite/SQL Server emit ...__isnull=True, which also matches hosts
-        # missing the key
-        assert 'facts-missing' in names
+    elif connection.vendor == 'sqlite':
+        assert names == ['facts-missing', 'facts-nested']
+    else:  # SQL Server
+        assert names == ['facts-missing', 'facts-nested', 'facts-null']
 
 
 @pytest.mark.django_db

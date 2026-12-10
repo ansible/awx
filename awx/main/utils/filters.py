@@ -267,10 +267,14 @@ class SmartFilter(object):
                     # JSON_VALUE returns SQL NULL for a JSON null, so the
                     # comparison matches hosts whose fact is the string
                     # "null" and never hosts whose fact is JSON null. Emit
-                    # __isnull instead, so the query matches JSON null (and,
-                    # as a documented widening, missing keys) and never the
-                    # string "null" — matching PostgreSQL's JSON-null-only
-                    # containment for every host PostgreSQL would include.
+                    # __isnull instead, and never match the string "null".
+                    # What __isnull matches varies by backend (none of them
+                    # match PostgreSQL's containment exactly): SQL Server
+                    # (JSON_VALUE IS NULL) matches JSON null *and* missing
+                    # keys; SQLite (Django core compiles JSON_TYPE(...) IS
+                    # NULL, and JSON_TYPE of a JSON null is the string
+                    # 'null') matches missing keys only; PostgreSQL keeps
+                    # containment and matches JSON null only.
                     # Nested caveat: for chains like a__b__isnull the backend
                     # also matches when any ancestor level is missing or is
                     # not an object; PostgreSQL containment stays exact there.
