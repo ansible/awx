@@ -5,11 +5,11 @@ from .application_name import get_application_name
 
 
 def merge_resource_sync_interval(settings):
-    """Use DAB's resource sync interval for the Controller dispatcher schedule."""
+    """Use DAB's sync interval, preserving 15 minutes when older DAB lacks the setting."""
     task = 'awx.main.tasks.system.periodic_resource_sync'
     if task not in settings.DISPATCHER_SCHEDULE:
         return {}
-    return {'DISPATCHER_SCHEDULE': {task: {'schedule': settings.RESOURCE_SYNC_INTERVAL_SECONDS}}}
+    return {'DISPATCHER_SCHEDULE': {task: {'schedule': settings.get('RESOURCE_SYNC_INTERVAL_SECONDS', 900)}}}
 
 
 def merge_application_name(settings):
