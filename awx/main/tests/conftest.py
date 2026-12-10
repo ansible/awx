@@ -224,7 +224,7 @@ def mock_get_event_queryset_no_job_created():
     """
 
     def event_qs(self):
-        kwargs = {self.event_parent_key: self.id}
+        kwargs = {self.event_parent_key(): self.id}
         return self.event_class.objects.filter(**kwargs)
 
     with mock.patch.object(UnifiedJob, 'get_event_queryset', lambda self: event_qs(self)) as _fixture:

@@ -1092,9 +1092,9 @@ class UnifiedJob(
         related.result_stdout_text = value
         related.save()
 
-    @property
-    def event_parent_key(self):
-        tablename = self._meta.db_table
+    @classmethod
+    def event_parent_key(cls):
+        tablename = cls._meta.db_table
         return {
             'main_job': 'job_id',
             'main_adhoccommand': 'ad_hoc_command_id',
@@ -1110,7 +1110,7 @@ class UnifiedJob(
 
     def get_event_queryset(self):
         kwargs = {
-            self.event_parent_key: self.id,
+            self.event_parent_key(): self.id,
         }
         if not self.has_unpartitioned_events:
             kwargs['job_created'] = self.created
@@ -1195,7 +1195,7 @@ class UnifiedJob(
 
                 tbl = self._meta.db_table + 'event'
                 where_parts = [
-                    sql.SQL('{} = {}').format(sql.Identifier(self.event_parent_key), sql.Literal(self.id)),
+                    sql.SQL('{} = {}').format(sql.Identifier(self.event_parent_key()), sql.Literal(self.id)),
                     sql.SQL("stdout != ''"),
                 ]
                 if self.has_unpartitioned_events:

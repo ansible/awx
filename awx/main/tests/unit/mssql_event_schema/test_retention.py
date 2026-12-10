@@ -96,7 +96,7 @@ def test_sql_server_retention_deletes_only_events_for_selected_jobs_in_chunks(dr
     class JobClass:
         objects = Jobs()
         event_class = Event
-        event_parent_key = 'job_id'
+        event_parent_key = classmethod(lambda cls: 'job_id')
 
     namespace = {'connection': SimpleNamespace(vendor='microsoft'), 'Job': object, 'ProjectUpdate': type('ProjectUpdate', (), {}), 'JHS_CHUNK_SIZE': 1000}
     delete_meta = load_definition(MAIN / 'management' / 'commands' / 'cleanup_jobs.py', 'DeleteMeta', namespace)
@@ -200,11 +200,11 @@ def test_sql_server_retention_deletes_dependent_inventory_update_events_in_chunk
         objects = InventoryEvents()
 
     class JobClass:
-        event_parent_key = 'job_id'
+        event_parent_key = classmethod(lambda cls: 'job_id')
         event_class = JobEvent
 
     class InventoryUpdate:
-        event_parent_key = 'inventory_update_id'
+        event_parent_key = classmethod(lambda cls: 'inventory_update_id')
         event_class = InventoryUpdateEvent
 
     namespace = {
@@ -763,12 +763,12 @@ def test_project_cleanup_dry_run_estimates_eligible_inventory_updates():
     class ProjectUpdate:
         objects = ProjectManager()
         event_class = Event
-        event_parent_key = 'project_update_id'
+        event_parent_key = classmethod(lambda cls: 'project_update_id')
 
     class InventoryUpdate:
         objects = InventoryManager()
         event_class = Event
-        event_parent_key = 'inventory_update_id'
+        event_parent_key = classmethod(lambda cls: 'inventory_update_id')
 
     namespace = {
         'connection': SimpleNamespace(vendor='microsoft'),
@@ -841,7 +841,7 @@ def test_sql_server_orphan_reclamation_deletes_only_expired_parentless_events():
     class JobClass:
         objects = JobManager()
         event_class = Event
-        event_parent_key = 'job_id'
+        event_parent_key = classmethod(lambda cls: 'job_id')
 
     namespace = {
         'connection': SimpleNamespace(vendor='microsoft'),
@@ -922,7 +922,7 @@ def test_sql_server_orphan_reclamation_commits_per_pk_window():
     class JobClass:
         objects = JobManager()
         event_class = Event
-        event_parent_key = 'job_id'
+        event_parent_key = classmethod(lambda cls: 'job_id')
 
     namespace = {
         'connection': SimpleNamespace(vendor='microsoft'),
@@ -1006,7 +1006,7 @@ def test_sql_server_orphan_reclamation_dry_run_estimates_without_deleting():
     class JobClass:
         objects = JobManager()
         event_class = Event
-        event_parent_key = 'job_id'
+        event_parent_key = classmethod(lambda cls: 'job_id')
 
     namespace = {
         'connection': SimpleNamespace(vendor='microsoft'),
@@ -1040,7 +1040,7 @@ def test_sql_server_delete_mssql_events_skips_empty_job_selection_without_loggin
 
     class JobClass:
         event_class = Event
-        event_parent_key = 'job_id'
+        event_parent_key = classmethod(lambda cls: 'job_id')
 
     namespace = {'connection': SimpleNamespace(vendor='microsoft'), 'Job': object, 'ProjectUpdate': type('ProjectUpdate', (), {}), 'JHS_CHUNK_SIZE': 1000}
     delete_meta = load_definition(MAIN / 'management' / 'commands' / 'cleanup_jobs.py', 'DeleteMeta', namespace)
@@ -1094,7 +1094,7 @@ def test_sql_server_orphan_reclamation_skips_empty_event_tables():
     class JobClass:
         objects = JobManager()
         event_class = Event
-        event_parent_key = 'job_id'
+        event_parent_key = classmethod(lambda cls: 'job_id')
 
     namespace = {
         'connection': SimpleNamespace(vendor='microsoft'),
@@ -1135,7 +1135,7 @@ def test_orphan_retention_builds_correlated_delete_without_job_id_parameters():
     job_model = state.apps.get_model('main', 'testjob')
     event_model = state.apps.get_model('main', 'testevent')
     job_model.event_class = event_model
-    job_model.event_parent_key = 'job_id'
+    job_model.event_parent_key = classmethod(lambda cls: 'job_id')
     cutoff = datetime(2026, 1, 1, tzinfo=UTC)
     namespace = {
         'connection': SimpleNamespace(vendor='microsoft'),

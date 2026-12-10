@@ -16,7 +16,6 @@ from django.utils.timezone import now
 
 # AWX
 from awx.main.models import Job, JobHostSummary, AdHocCommand, ProjectUpdate, InventoryUpdate, SystemJob, WorkflowJob, Notification
-from awx.main.constants import ACTIVE_STATES
 from awx.main.utils import unified_job_class_to_event_table_name
 
 
@@ -126,7 +125,7 @@ class DeleteMeta:
     def find_jobs_to_delete(self):
         fields = ['pk', 'status', 'created']
         parent = None
-        active_states = ACTIVE_STATES if connection.vendor == 'microsoft' else ['pending', 'waiting', 'running']
+        active_states = ['pending', 'waiting', 'running']
         if connection.vendor == 'microsoft':
             if self.job_class is ProjectUpdate:
                 parent, source = 'project', 'scm_type'
@@ -232,12 +231,12 @@ class DeleteMeta:
         if not self.jobs_pk_list:
             return
         job = self.job_class()
-        self._delete_mssql_event_chunks(job.event_class, f'{job.event_parent_key}__in', self.jobs_pk_list, 'jobs')
+        self._delete_mssql_event_chunks(job.event_class, f'{job.event_parent_key()}__in', self.jobs_pk_list, 'jobs')
         if self.dependent_inventory_pks:
             inventory = InventoryUpdate()
             self._delete_mssql_event_chunks(
                 inventory.event_class,
-                f'{inventory.event_parent_key}__in',
+                f'{inventory.event_parent_key()}__in',
                 self.dependent_inventory_pks,
                 'dependent inventory updates',
             )
@@ -258,7 +257,7 @@ class DeleteMeta:
         """
         job = self.job_class()
         event_model = job.event_class
-        parents = self.job_class.objects.filter(pk=OuterRef(job.event_parent_key))
+        parents = self.job_class.objects.filter(pk=OuterRef(job.event_parent_key()))
         queryset = event_model.objects.filter(job_created__lt=self.cutoff).filter(~Exists(parents))
 
         if self.dry_run:
@@ -321,8 +320,6 @@ class DeleteMeta:
             self.logger.debug("No event partitions to drop")
 
     def delete(self):
-        if connection.vendor == 'microsoft' and not self.dry_run and self.job_class is ProjectUpdate:
-            _ensure_project_cleanup_supported(self.dry_run)
         self.find_jobs_to_delete()
         if connection.vendor == 'microsoft':
             self.delete_mssql_events()
@@ -438,7 +435,7 @@ class Command(BaseCommand):
     def _delete_unpartitioned_events(self, model, pk_list):
         "If unpartitioned job events remain, it will cascade those from jobs in pk_list"
         tblname = unified_job_class_to_event_table_name(model)
-        rel_name = model().event_parent_key
+        rel_name = model.event_parent_key()
 
         # Bail if the unpartitioned table does not exist anymore
         if not self.has_unpartitioned_table(model):
