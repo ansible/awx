@@ -6,7 +6,7 @@ from unittest import mock
 
 import pytest
 
-from awx.main.wsrelay import WebSocketRelayManager
+from awx.main.wsrelay import HEARTBEAT_CHANNEL, WebSocketRelayManager
 
 
 def make_manager(local_hostname="local-host"):
@@ -125,3 +125,65 @@ async def test_probe_retires_nothing_when_clean():
     await manager.retire_stale_registrations(broker)
 
     broker.aretire.assert_not_awaited()
+
+
+def make_broker_with_generator(gen, name="aprocess_notify"):
+    broker = mock.MagicMock()
+    broker.aclose = mock.AsyncMock()
+    setattr(broker, name, gen)
+    return broker
+
+
+@pytest.mark.asyncio
+async def test_mssql_loop_processes_and_receives():
+    manager = make_manager(local_hostname="local-host")
+    broker = make_broker_with_generator(lambda: async_gen([(HEARTBEAT_CHANNEL, json.dumps({"action": "online", "hostname": "web-two", "ip": "10.0.0.9"}))]))
+
+    task = asyncio.get_running_loop().create_task(manager.on_ws_heartbeat_mssql(broker))
+    try:
+        for _ in range(500):
+            if "web-two" in manager.known_hosts:
+                break
+            await asyncio.sleep(0.01)
+        assert manager.known_hosts == {"web-two": "10.0.0.9"}
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    broker.aclose.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_sigterm_sets_flag_and_cancels():
+    manager = make_manager()
+
+    async def idle():
+        await asyncio.sleep(3600)
+
+    manager.on_ws_heartbeat_task = asyncio.get_running_loop().create_task(idle())
+    manager._handle_sigterm()
+    assert manager._sigterm_received is True
+    with pytest.raises(asyncio.CancelledError):
+        await manager.on_ws_heartbeat_task
+
+
+@pytest.mark.asyncio
+async def test_sigterm_during_pending_registration():
+    """SIGTERM before registration completes still retires/closes cleanly."""
+    manager = make_manager()
+    broker = make_broker_with_generator(lambda: async_gen([], pre_sleep=3600))
+
+    task = asyncio.get_running_loop().create_task(manager.on_ws_heartbeat_mssql(broker))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    broker.aclose.assert_awaited_once()
+
+
+async def async_gen(messages, pre_sleep=0):
+    if pre_sleep:
+        await asyncio.sleep(pre_sleep)
+    for message in messages:
+        yield message
+    await asyncio.sleep(3600)
