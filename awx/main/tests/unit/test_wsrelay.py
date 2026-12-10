@@ -1,0 +1,78 @@
+"""Unit tests for the transport-agnostic wsrelay heartbeat handling."""
+
+import asyncio
+import json
+from unittest import mock
+
+import pytest
+
+from awx.main.wsrelay import WebSocketRelayManager
+
+
+def make_manager(local_hostname="local-host"):
+    # __init__ queries the database (Instance hostname); bypass it in unit
+    # tests and set only the attributes the heartbeat handling touches.
+    manager = WebSocketRelayManager.__new__(WebSocketRelayManager)
+    manager.local_hostname = local_hostname
+    manager.known_hosts = {}
+    manager.relay_connections = {}
+    manager.stats_mgr = mock.MagicMock()
+    return manager
+
+
+@pytest.mark.asyncio
+async def test_bad_json_is_skipped():
+    manager = make_manager()
+    await manager.handle_heartbeat_message("not json")
+    assert manager.known_hosts == {}
+
+
+@pytest.mark.asyncio
+async def test_online_registers_host():
+    manager = make_manager()
+    await manager.handle_heartbeat_message(json.dumps({"action": "online", "hostname": "web-two", "ip": "10.0.0.9"}))
+    assert manager.known_hosts == {"web-two": "10.0.0.9"}
+
+
+@pytest.mark.asyncio
+async def test_online_missing_hostname_ip_is_skipped():
+    manager = make_manager()
+    await manager.handle_heartbeat_message(json.dumps({"action": "online", "hostname": None, "ip": None}))
+    assert manager.known_hosts == {}
+    manager.stats_mgr.delete_remote_host_stats.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_same_host_heartbeat_is_skipped():
+    manager = make_manager(local_hostname="local-host")
+    await manager.handle_heartbeat_message(json.dumps({"action": "online", "hostname": "local-host", "ip": "10.0.0.1"}))
+    assert manager.known_hosts == {}
+    manager.stats_mgr.delete_remote_host_stats.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_offline_cleans_up_host():
+    manager = make_manager()
+    manager.known_hosts["web-two"] = "10.0.0.9"
+    finished = asyncio.get_running_loop().create_future()
+    finished.set_result(None)
+    manager.relay_connections["web-two"] = mock.MagicMock(async_task=finished)
+
+    await manager.handle_heartbeat_message(json.dumps({"action": "offline", "hostname": "web-two", "ip": "10.0.0.9"}))
+
+    assert "web-two" not in manager.known_hosts
+    assert "web-two" not in manager.relay_connections
+    manager.stats_mgr.delete_remote_host_stats.assert_called_once_with("web-two")
+
+
+@pytest.mark.asyncio
+async def test_handler_never_raises():
+    """A failure inside bookkeeping is logged and absorbed (log-and-continue)."""
+    manager = make_manager()
+    manager.known_hosts["web-two"] = "10.0.0.9"
+    manager.cleanup_offline_host = mock.AsyncMock(side_effect=Exception("bookkeeping exploded"))
+
+    # Must not raise despite the offline-handling failure
+    await manager.handle_heartbeat_message(json.dumps({"action": "offline", "hostname": "web-two", "ip": "10.0.0.9"}))
+
+    manager.cleanup_offline_host.assert_awaited_once_with("web-two")
