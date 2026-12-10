@@ -4,6 +4,14 @@ from dynaconf import Dynaconf
 from .application_name import get_application_name
 
 
+def merge_resource_sync_interval(settings):
+    """Use DAB's resource sync interval for the Controller dispatcher schedule."""
+    task = 'awx.main.tasks.system.periodic_resource_sync'
+    if task not in settings.DISPATCHER_SCHEDULE:
+        return {}
+    return {'DISPATCHER_SCHEDULE': {task: {'schedule': settings.RESOURCE_SYNC_INTERVAL_SECONDS}}}
+
+
 def merge_application_name(settings):
     """Return a dynaconf merge dict to set the application name for the connection."""
     data = {}
