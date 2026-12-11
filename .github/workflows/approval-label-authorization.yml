@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   approval-label-authorization:
-    uses: ansible/actions/.github/workflows/approval-label-authorization.yml@88a8f7b6c7d5cd318062b87c61254a780e421600
+    uses: ansible/actions/.github/workflows/approval-label-authorization.yml@646c67eb5b34eeaa83432ae45691943de3eef09e
     with:
       app-client-id: ${{ vars.ANSIBLE_ORG_MEMBERS_READ_ONLY_APP_CLIENT_ID }}
     secrets:
