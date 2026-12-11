@@ -392,7 +392,7 @@ jobs:
       - name: Install dependencies for running tests
         run: |
           python -m pip install --only-binary :all: -e ./awxkit/
-          python -m pip install --only-binary :all: -r awx_collection/requirements.txt
+          python -m pip install --only-binary :all: 'pytz==2026.6' 'python-dateutil==4.0.0'
           hash -r  # Rehash to pick up newly installed scripts
 
       - name: Run integration tests
