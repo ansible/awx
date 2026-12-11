@@ -4480,6 +4480,15 @@ class LaunchConfigurationBaseSerializer(BaseSerializer):
         if ujt_changed:
             prompts_to_validate = mock_obj.prompts_dict()
         elif requested_prompt_fields:
+            # Some validations depend on persisted state that the request did not
+            # resend: slicing is checked against the effective inventory, and
+            # required survey questions against the saved answers.  Keep those
+            # as context, but still leave out labels, credentials and
+            # instance_groups.
+            if 'job_slice_count' in requested_prompt_fields:
+                requested_prompt_fields.add('inventory')
+            if getattr(ujt, 'survey_enabled', False):
+                requested_prompt_fields.update(('extra_vars', 'survey_passwords'))
             prompts_to_validate = {k: v for k, v in mock_obj.prompts_dict().items() if k in requested_prompt_fields}
         else:
             prompts_to_validate = None

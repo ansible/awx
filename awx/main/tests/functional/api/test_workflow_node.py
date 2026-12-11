@@ -4,7 +4,9 @@ import json
 from awx.api.versioning import reverse
 
 from awx.main.models.activity_stream import ActivityStream
+from awx.main.models.inventory import Inventory
 from awx.main.models.jobs import JobTemplate
+from awx.main.models.schedules import Schedule
 from awx.main.models.workflow import (
     WorkflowApproval,
     WorkflowApprovalTemplate,
@@ -15,6 +17,8 @@ from awx.main.models.workflow import (
 from awx.main.models.credential import Credential
 from awx.main.models.label import Label
 from awx.main.scheduler import TaskManager, WorkflowManager, DependencyManager
+
+RRULE = 'DTSTART:20300308T050000Z RRULE:FREQ=WEEKLY;INTERVAL=1'
 
 # Django
 from django.utils.timezone import now, timedelta
@@ -106,6 +110,45 @@ def test_node_extra_data_update_with_unchanged_ujt_and_unprompted_labels(
     request = patch if method == 'patch' else put
     r = request(url, payload, user=admin_user, expect=200)
     assert r.data['extra_data'] == {'foo': 'edited'}
+
+
+@pytest.mark.django_db
+def test_node_slice_count_uses_node_inventory_override(project, organization, workflow_job_template, patch, admin_user):
+    """Slice count validation must use the node's saved inventory override even
+    when the request resends only the (unchanged) template and job_slice_count."""
+    small_inv = Inventory.objects.create(name='small-inv', organization=organization)
+    big_inv = Inventory.objects.create(name='big-inv', organization=organization)
+    small_inv.hosts.create(name='h0')
+    for i in range(10):
+        big_inv.hosts.create(name=f'big-{i}')
+    jt = JobTemplate.objects.create(
+        name='slice-jt', inventory=small_inv, project=project, playbook='helloworld.yml', ask_inventory_on_launch=True, ask_job_slice_count_on_launch=True
+    )
+    node = WorkflowJobTemplateNode.objects.create(workflow_job_template=workflow_job_template, unified_job_template=jt, inventory=big_inv)
+
+    url = reverse('api:workflow_job_template_node_detail', kwargs={'pk': node.pk})
+    r = patch(url, {'unified_job_template': jt.pk, 'job_slice_count': 2}, user=admin_user, expect=200)
+    assert r.data['job_slice_count'] == 2
+
+
+@pytest.mark.django_db
+def test_schedule_unrelated_prompt_keeps_saved_survey_answers(project, inventory, patch, admin_user, survey_spec_factory):
+    """Editing another prompt on a schedule must not drop its saved required
+    survey answers from validation."""
+    jt = JobTemplate.objects.create(
+        name='survey-jt',
+        inventory=inventory,
+        project=project,
+        playbook='helloworld.yml',
+        ask_limit_on_launch=True,
+        survey_enabled=True,
+        survey_spec=survey_spec_factory([{'variable': 'var1', 'question_name': 'Q1', 'type': 'text', 'required': True}]),
+    )
+    schedule = Schedule.objects.create(name='sched', unified_job_template=jt, rrule=RRULE, extra_data={'var1': 'answer'})
+
+    r = patch(schedule.get_absolute_url(), {'unified_job_template': jt.pk, 'limit': 'webservers'}, user=admin_user, expect=200)
+    assert r.data['limit'] == 'webservers'
+    assert r.data['extra_data'] == {'var1': 'answer'}
 
 
 @pytest.mark.django_db
