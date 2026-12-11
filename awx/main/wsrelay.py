@@ -1,6 +1,7 @@
 import json
 import logging
 import asyncio
+import signal
 from typing import Dict
 from copy import deepcopy
 
@@ -21,8 +22,50 @@ from awx.main.analytics.broadcast_websocket import (
     RelayWebsocketStats,
     RelayWebsocketStatsManager,
 )
+from awx.main.dispatch import pg_bus_conn
 
 logger = logging.getLogger('awx.main.wsrelay')
+
+HEARTBEAT_CHANNEL = "web_ws_heartbeat"
+
+
+def _is_mssql() -> bool:
+    from awx.main.dispatch.config import MSSQL_ENGINE
+
+    return settings.DATABASES["default"]["ENGINE"] == MSSQL_ENGINE
+
+
+def publish_ws_heartbeat(payload: str, *, new_connection: bool = True) -> None:
+    """Publish a web_ws_heartbeat beacon on the configured database vendor.
+
+    PostgreSQL keeps the pg_notify path and its connection semantics
+    exactly: a fresh connection per loop beacon (``new_connection=True``,
+    the default) and Django-connection reuse for the SIGTERM offline
+    notice (``new_connection=False``).
+
+    On SQL Server there is no raw NOTIFY transport — the channel only exists as
+    dispatcherd registrations — so each beacon rides a short-lived
+    publish-only broker with no registration (which is what makes it
+    usable from the SIGTERM handler). Publishing on a broker-owned
+    autocommit connection is the deliberate divergence from the task
+    dispatch publisher's Django-connection factory: the beacon is outside
+    transactions today on PostgreSQL and needs no publish-on-commit
+    semantics. An empty recipient list during a wsrelay restart window
+    drops the beacon — the same loss profile as pg_notify with no
+    attached listener, and benign for a repeating beacon.
+    """
+    if _is_mssql():
+        from ansible_base.lib.mssql.notify import get_sql_server_notify_conn_string
+        from dispatcherd.brokers.sqlserver import Broker
+
+        broker = Broker({"connection_string": get_sql_server_notify_conn_string()})
+        try:
+            broker.broadcast(HEARTBEAT_CHANNEL, payload)
+        finally:
+            broker.close()
+    else:
+        with pg_bus_conn(new_connection=new_connection) as conn:
+            conn.notify(HEARTBEAT_CHANNEL, payload)
 
 
 def wrap_broadcast_msg(group, message: str):
@@ -227,50 +270,104 @@ class WebSocketRelayManager(object):
         # hostname -> ip
         self.known_hosts: Dict[str, str] = dict()
 
+    async def handle_heartbeat_message(self, message: str):
+        """Process one raw heartbeat payload — vendor-agnostic.
+
+        Both transports feed this the payload unchanged; it never raises:
+        a bad payload or a bookkeeping failure is logged and absorbed so
+        the receive loop outlives any single malformed beacon.
+        """
+        try:
+            try:
+                payload = json.loads(message)
+            except json.JSONDecodeError:
+                logmsg = "Failed to decode message from ws_heartbeat channel"
+                if logger.isEnabledFor(logging.DEBUG):
+                    logmsg = "{} {}".format(logmsg, message)
+                logger.warning(logmsg)
+                return
+
+            # Skip if the message comes from the same host we are running on
+            # In this case, we'll be sharing a redis, no need to relay.
+            if payload.get("hostname") == self.local_hostname:
+                hostname = payload.get("hostname")
+                logger.debug(f"Received a heartbeat request for {hostname}. Skipping as we use redis for local host.")
+                return
+
+            action = payload.get("action")
+
+            if action in ("online", "offline"):
+                hostname = payload.get("hostname")
+                ip = payload.get("ip") or hostname  # try back to hostname if ip isn't supplied
+                if ip is None:
+                    logger.warning(f"Received invalid {action} ws_heartbeat, missing hostname and ip: {payload}")
+                    return
+                logger.debug(f"Web host {hostname} ({ip}) {action} heartbeat received.")
+
+            if action == "online":
+                self.known_hosts[hostname] = ip
+            elif action == "offline":
+                await self.cleanup_offline_host(hostname)
+        except Exception as e:
+            # This catch-all is the same as the one above. asyncio will eat the exception
+            # but we want to know about it.
+            logger.exception(f"ws_heartbeat handling exception: {e}")
+
+    async def on_ws_heartbeat_mssql(self, broker):
+        """Receive registered Service Broker heartbeats until the task is cancelled.
+
+        aprocess_notify registers (self-check handshake included) and its
+        own cleanup retires the dialog on generator exit; the aclose here is
+        the idempotent second line of defense, and also drops the publisher
+        pool and executor. Failure contract matches the PostgreSQL loop: a
+        broker ConnectionError (severed listener, ended conversation,
+        self-check timeout) propagates, the process exits and supervisord
+        restarts it with a fresh dialog.
+        """
+        try:
+            async for channel, message in broker.aprocess_notify():
+                await self.handle_heartbeat_message(message)
+        finally:
+            await broker.aclose()
+
     async def on_ws_heartbeat(self, conn):
-        await conn.execute("LISTEN web_ws_heartbeat")
+        await conn.execute(f"LISTEN {HEARTBEAT_CHANNEL}")
         async for notif in conn.notifies():
             if notif is None:
                 continue
-            try:
-                if not notif.payload or notif.channel != "web_ws_heartbeat":
-                    logger.warning(f"Unexpected channel or missing payload. {notif.channel}, {notif.payload}")
-                    continue
+            if not notif.payload or notif.channel != HEARTBEAT_CHANNEL:
+                logger.warning(f"Unexpected channel or missing payload. {notif.channel}, {notif.payload}")
+                continue
+            await self.handle_heartbeat_message(notif.payload)
 
-                try:
-                    payload = json.loads(notif.payload)
-                except json.JSONDecodeError:
-                    logmsg = "Failed to decode message from pg_notify channel `web_ws_heartbeat`"
-                    if logger.isEnabledFor(logging.DEBUG):
-                        logmsg = "{} {}".format(logmsg, notif.payload)
-                    logger.warning(logmsg)
-                    continue
+    async def retire_stale_registrations(self, broker):
+        """Retire registrations left behind by dead wsrelays.
 
-                # Skip if the message comes from the same host we are running on
-                # In this case, we'll be sharing a redis, no need to relay.
-                if payload.get("hostname") == self.local_hostname:
-                    hostname = payload.get("hostname")
-                    logger.debug(f"Received a heartbeat request for {hostname}. Skipping as we use redis for local host.")
-                    continue
+        A SIGKILL'd wsrelay leaves its Service Broker registration; the
+        database cannot know the process died, so every heartbeat keeps
+        accumulating queue rows for it indefinitely — dispatcherd ships no
+        auto-reaper. Probing here is safe for this channel specifically:
+        heartbeats recur every few seconds and every broker receive path
+        auto-answers probe envelopes, so a live wsrelay always responds;
+        non-response means dead.
 
-                action = payload.get("action")
-
-                if action in ("online", "offline"):
-                    hostname = payload.get("hostname")
-                    ip = payload.get("ip") or hostname  # try back to hostname if ip isn't supplied
-                    if ip is None:
-                        logger.warning(f"Received invalid {action} ws_heartbeat, missing hostname and ip: {payload}")
-                        continue
-                    logger.debug(f"Web host {hostname} ({ip}) {action} heartbeat received.")
-
-                if action == "online":
-                    self.known_hosts[hostname] = ip
-                elif action == "offline":
-                    await self.cleanup_offline_host(hostname)
-            except Exception as e:
-                # This catch-all is the same as the one above. asyncio will eat the exception
-                # but we want to know about it.
-                logger.exception(f"on_ws_heartbeat exception: {e}")
+        Retirements are filtered to rows subscribed to the heartbeat
+        channel so the dispatch service's own registrations can never be
+        touched, and this runs before our own `aprocess_notify` starts, so
+        it cannot retire itself. Accepted residual: a peer wsrelay that is
+        mid-registration when a probe closes can be retired — its receive
+        loop then raises ConnectionError, the process exits and supervisord
+        restarts it clean.
+        """
+        result = await broker.probe(timeout=5.0)
+        stale = [
+            row['instance_id']
+            for row in result.get('snapshot', [])
+            if HEARTBEAT_CHANNEL in (row.get('channels') or []) and row['instance_id'] in result.get('suspected_stale', ())
+        ]
+        if stale:
+            logger.info(f"Retiring stale ws_heartbeat registrations: {stale}")
+            await broker.aretire(stale)
 
     async def cleanup_offline_host(self, hostname):
         """
@@ -304,39 +401,75 @@ class WebSocketRelayManager(object):
         except KeyError:
             pass
 
+    def _handle_sigterm(self):
+        """Clean-shutdown hook (SQL Server only): retire then let run() return.
+
+        Cancelling the heartbeat task collapses the broker async-generator,
+        whose cleanup retires this wsrelay's Service Broker registration —
+        without it, every supervisord restart leaks one registration
+        (Python's default SIGTERM death runs no finally blocks).
+        """
+        self._sigterm_received = True
+        self.on_ws_heartbeat_task.cancel()
+
     async def run(self):
         self.stats_mgr = RelayWebsocketStatsManager(self.local_hostname)
         self.stats_mgr.start()
 
-        database_conf = deepcopy(settings.DATABASES['default'])
-        database_conf['OPTIONS'] = deepcopy(database_conf.get('OPTIONS', {}))
+        if _is_mssql():
+            from ansible_base.lib.mssql.notify import get_sql_server_notify_conn_string
+            from dispatcherd.brokers.sqlserver import Broker
 
-        for k, v in settings.LISTENER_DATABASES.get('default', {}).items():
-            if k != 'OPTIONS':
-                database_conf[k] = v
-        for k, v in settings.LISTENER_DATABASES.get('default', {}).get('OPTIONS', {}).items():
-            database_conf['OPTIONS'][k] = v
+            broker = Broker(
+                {"connection_string": get_sql_server_notify_conn_string()},
+                channels=[HEARTBEAT_CHANNEL],
+                wait_timeout_ms=1000,
+                node_id=f"{self.local_hostname}-wsrelay",
+            )
+            # Reap registrations left by previous unclean exits before this
+            # process registers itself (retire_stale_registrations never
+            # sees its own dialog — it runs before aprocess_notify starts).
+            await self.retire_stale_registrations(broker)
+            on_ws_heartbeat_task = asyncio.get_running_loop().create_task(
+                self.on_ws_heartbeat_mssql(broker),
+                name="WebSocketRelayManager.on_ws_heartbeat",
+            )
+            self.on_ws_heartbeat_task = on_ws_heartbeat_task
+            asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, self._handle_sigterm)
+        else:
+            database_conf = deepcopy(settings.DATABASES['default'])
+            database_conf['OPTIONS'] = deepcopy(database_conf.get('OPTIONS', {}))
 
-        if 'PASSWORD' in database_conf:
-            database_conf['OPTIONS']['password'] = database_conf.pop('PASSWORD')
+            for k, v in settings.LISTENER_DATABASES.get('default', {}).items():
+                if k != 'OPTIONS':
+                    database_conf[k] = v
+            for k, v in settings.LISTENER_DATABASES.get('default', {}).get('OPTIONS', {}).items():
+                database_conf['OPTIONS'][k] = v
 
-        async_conn = await psycopg.AsyncConnection.connect(
-            dbname=database_conf['NAME'],
-            host=database_conf['HOST'],
-            user=database_conf['USER'],
-            port=database_conf['PORT'],
-            **database_conf.get("OPTIONS", {}),
-        )
+            if 'PASSWORD' in database_conf:
+                database_conf['OPTIONS']['password'] = database_conf.pop('PASSWORD')
 
-        await async_conn.set_autocommit(True)
-        on_ws_heartbeat_task = asyncio.get_running_loop().create_task(
-            self.on_ws_heartbeat(async_conn),
-            name="WebSocketRelayManager.on_ws_heartbeat",
-        )
+            async_conn = await psycopg.AsyncConnection.connect(
+                dbname=database_conf['NAME'],
+                host=database_conf['HOST'],
+                user=database_conf['USER'],
+                port=database_conf['PORT'],
+                **database_conf.get("OPTIONS", {}),
+            )
+
+            await async_conn.set_autocommit(True)
+            on_ws_heartbeat_task = asyncio.get_running_loop().create_task(
+                self.on_ws_heartbeat(async_conn),
+                name="WebSocketRelayManager.on_ws_heartbeat",
+            )
 
         # Establishes a websocket connection to /websocket/relay on all API servers
         while True:
             if on_ws_heartbeat_task.done():
+                if getattr(self, "_sigterm_received", False):
+                    # Supervisor asked us to stop; return so the command
+                    # exits promptly instead of sleeping in the crash path.
+                    return
                 raise Exception("on_ws_heartbeat_task has exited")
 
             future_remote_hosts = self.known_hosts.keys()

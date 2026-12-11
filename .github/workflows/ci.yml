@@ -180,6 +180,151 @@ jobs:
           test-result-files: >-
             ${{ steps.make-run.outputs.test-result-files }}
 
+  mssql-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      awx_ci_mssql:
+        image: mcr.microsoft.com/mssql/server:2025-latest
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: YourStrong!Passw0rd
+        ports:
+          - 1433:1433
+        options: --name awx_ci_mssql
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          show-progress: false
+
+      - name: Build awx_devel image for running checks
+        uses: ./.github/actions/awx_devel_image
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          private-github-key: ${{ secrets.PRIVATE_GITHUB_KEY }}
+
+      - name: Wait for SQL Server to accept connections
+        run: >-
+          timeout 120 bash -c
+          'until docker exec awx_ci_mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -Q "SELECT 1" -b > /dev/null 2>&1; do sleep 2; done'
+          && echo "SQL Server is ready"
+        env:
+          MSSQL_SA_PASSWORD: YourStrong!Passw0rd
+
+      # Known mssql baseline (ANSTRAT-1887 tech preview) — each entry cites its
+      # root cause; anything failing that is NOT on this list fails the job.
+      # Groups (see PR description for the full-suite analysis):
+      # - test_unified_jobs_stdout module: cleared by the stdout streaming
+      #   rewrite (PR 4) except the twelve legacy_result_stdout_* ids above —
+      #   those WRITE the deprecated result_stdout_text column, which
+      #   models-built mssql test schemas lack (prod schemas built by
+      #   migrations have it).
+      # - test_unified_jobs_view redaction ids (8): their fixtures write the
+      #   deprecated result_stdout_text column (absent from models-built
+      #   mssql test schemas) — not the stdout streaming path itself.
+      # - test_credential module (28): Django's flush on SQL Server does not
+      #   reseed IDENTITY columns (PG/sqlite TRUNCATE RESTART IDENTITY does),
+      #   so pk=1 assumptions break after the first flush — tracked as
+      #   AAP-105744 (upstream mssql-django candidate or a conftest shim).
+      # - smart-inventory/inventory JSON __contains ids (6): removed when
+      #   ansible/awx#16846 merges (KeyTransform rewrite).
+      # - notifications __regex id: __regex unsupported on mssql (C-5) —
+      #   Phase 3 API documentation item.
+      # - rbac_workflow + schedule ids: SQL Server unique indexes treat NULLs
+      #   as equal and raise driver-text violations — Phase 3 filtered-index /
+      #   message-normalization decision.
+      # - token_sjt_removal/consolidate_teams/activity_stream ids: raw-SQL and
+      #   old-RBAC-sync delete orderings assume sqlite's latent FK
+      #   enforcement — AAP-102886 (Phase 4 binding work).
+      # - controller_node + SystemJob notification ids: the
+      #   UnifiedJobDeprecatedStdout unmanaged proxy maps onto a column that
+      #   only exists on migration-built schemas; --nomigrations test
+      #   databases lack it on every backend, sqlite just never exercises the
+      #   path. Real (migrate-built) databases are unaffected.
+      # - events host-summary id: pk-sequence assumptions (identity reseed
+      #   family).
+      # - session_overlimit: unordered queryset list assertion.
+      # - inventory bounded-membership id: asserts PostgreSQL query text.
+      # - inventory_import id: unit test whose mssql path performs DB access
+      #   without the django_db mark.
+      - name: Run the test suite against SQL Server
+        run: make mssql-test TESTS="$MSSQL_TEST_TARGETS"
+        env:
+          MSSQL_SA_PASSWORD: YourStrong!Passw0rd
+          AWX_TEST_DB_PORT: '1433'
+          PYTEST_ADDOPTS: >-
+            --create-db
+            --cov --cov-report=xml:reports/coverage.xml
+            --junitxml=reports/junit.xml
+          MSSQL_TEST_TARGETS: >-
+            awx/main/tests/unit awx/main/tests/functional awx/conf/tests
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_text_fallback[txt-_mk_project_update-api:project_update_stdout]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_text_fallback[ansi-_mk_project_update-api:project_update_stdout]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_text_fallback[txt_download-_mk_project_update-api:project_update_stdout]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_text_fallback[ansi_download-_mk_project_update-api:project_update_stdout]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_text_fallback[txt-_mk_inventory_update-api:inventory_update_stdout]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_text_fallback[ansi-_mk_inventory_update-api:inventory_update_stdout]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_text_fallback[txt_download-_mk_inventory_update-api:inventory_update_stdout]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_text_fallback[ansi_download-_mk_inventory_update-api:inventory_update_stdout]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_with_max_bytes[txt-_mk_project_update-api:project_update_stdout]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_with_max_bytes[ansi-_mk_project_update-api:project_update_stdout]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_with_max_bytes[txt-_mk_inventory_update-api:inventory_update_stdout]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_with_max_bytes[ansi-_mk_inventory_update-api:inventory_update_stdout]
+            --deselect awx/main/tests/functional/api/test_credential.py
+            --deselect awx/main/tests/functional/api/test_smart_inventory.py::test_host_filter_ansible_facts_exact
+            --deselect awx/main/tests/functional/api/test_smart_inventory.py::test_host_filter_unicode
+            --deselect awx/main/tests/functional/api/test_smart_inventory.py::test_urlencode_host_filter
+            --deselect awx/main/tests/functional/api/test_inventory.py::test_host_filter_ansible_facts_exact
+            --deselect awx/main/tests/functional/api/test_inventory.py::test_host_filter_unicode
+            --deselect awx/main/tests/functional/api/test_inventory.py::test_urlencode_host_filter
+            --deselect awx/main/tests/functional/api/test_inventory.py::test_inventory_hosts_attach_uses_bounded_membership_check
+            --deselect awx/main/tests/functional/api/test_notifications.py::test_search_on_notification_configuration_is_prevented
+            --deselect awx/main/tests/functional/api/test_job.py::TestControllerNode::test_field_controller_node_exists
+            --deselect awx/main/tests/functional/api/test_unified_jobs_view.py::test_project_update_redaction_enabled[json-application/json]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_view.py::test_project_update_redaction_enabled[ansi-text/plain]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_view.py::test_project_update_redaction_enabled[txt-text/plain]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_view.py::test_project_update_redaction_enabled[html-text/html]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_view.py::test_job_redaction_disabled[json-application/json]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_view.py::test_job_redaction_disabled[ansi-text/plain]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_view.py::test_job_redaction_disabled[txt-text/plain]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_view.py::test_job_redaction_disabled[html-text/html]
+            --deselect awx/main/tests/functional/migrations/test_token_sjt_removal.py::test_cleanup_orphaned_token_schedules
+            --deselect awx/main/tests/functional/models/test_events.py::TestEvents::test_host_summary_generation_with_deleted_hosts
+            --deselect awx/main/tests/functional/models/test_notifications.py::TestJobNotificationMixin::test_context[SystemJob]
+            --deselect awx/main/tests/functional/models/test_schedule.py::test_duplicate_name_within_template
+            --deselect awx/main/tests/functional/test_session.py::test_session_overlimit
+            --deselect awx/main/tests/functional/dab_rbac/test_consolidate_teams.py::test_consolidate_indirect_user_roles_circular_reference
+            --deselect awx/main/tests/functional/dab_rbac/test_dab_rbac_activity_stream.py::TestRoleAssignmentActivityStream::test_cascade_delete_does_not_record_contentless_entry
+            --deselect awx/main/tests/functional/rbac/test_rbac_workflow.py::TestWorkflowJobTemplateNodeAccess::test_change_JT_no_start_perm
+            --deselect awx/main/tests/unit/commands/test_inventory_import.py::TestInvalidOptions::test_invalid_options_missing_source
+      # The test container must run as root (dnf install + odbcinst.ini
+      # registration inside run-mssql-tests.sh), so reports/ comes out
+      # root-owned on the runner; give the workspace user write access back
+      # before the in-place coverage edit and artifact upload.
+      - name: Restore artifact ownership after the root container
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" reports
+
+      - name: Inject PR number into coverage.xml
+        if: >-
+          !cancelled()
+          && github.event_name == 'pull_request'
+        run: |
+          if [ -f "reports/coverage.xml" ]; then
+            sed -i '2i<!-- PR ${{ github.event.pull_request.number }} -->' reports/coverage.xml
+            echo "Injected PR number ${{ github.event.pull_request.number }} into coverage.xml"
+          fi
+
+      - name: Upload test artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-test-artifacts-mssql
+          path: |
+            reports/coverage.xml
+            reports/junit.xml
+          retention-days: 5
+
   dev-env:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -241,7 +386,7 @@ jobs:
         working-directory: awx
         run: |
           make print-PYTHON
-      
+
       - name: Build AWX image
         working-directory: awx
         run: |

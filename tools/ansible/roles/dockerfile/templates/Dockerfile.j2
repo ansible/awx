@@ -89,6 +89,13 @@ ARG SETUPTOOLS_SCM_PRETEND_VERSION
 ADD requirements/requirements_dev.txt /tmp/requirements
 RUN cd /tmp && make requirements_awx_dev
 {% else %}
+# SQL Server tech preview layer (ANSTRAT-1887): one image flavor — the layer
+# is unconditional because the mssql stack is inert on PostgreSQL deployments
+# (every consumer imports lazily behind a vendor check), and the EULA-bearing
+# MS ODBC driver arrives via the same mssql-python-odbc pip wheel that
+# tools/scripts/run-mssql-tests.sh installs.
+ADD requirements/requirements_mssql.txt /tmp/requirements/
+RUN cd /tmp && make requirements_awx_mssql
 
 # Copy source into builder, build sdist, install it into awx venv
 COPY . /tmp/src/
@@ -136,6 +143,7 @@ RUN dnf -y update && dnf install -y 'dnf-command(config-manager)' && \
     krb5-workstation \
     nginx \
     postgresql \
+    unixODBC \
     python3.12 \
     "python3.12-devel" \
     "python3.12-pip*" \
@@ -197,6 +205,14 @@ RUN dnf install -y epel-next-release && dnf install -y inotify-tools && dnf remo
 # Copy app from builder
 COPY --from=builder /var/lib/awx /var/lib/awx
 
+{% if not (build_dev|bool or kube_dev|bool) %}
+# Register the MS ODBC driver (SQL Server tech preview) with unixODBC; the
+# venv copied above provides the mssql-python-odbc driver library. Dev and
+# kube-dev images skip the mssql requirements layer (test containers install
+# it on demand via run-mssql-tests.sh), so they skip the registration too.
+COPY tools/scripts/register_msodbc_driver.sh /tmp/register_msodbc_driver.sh
+RUN bash /tmp/register_msodbc_driver.sh && rm -f /tmp/register_msodbc_driver.sh
+{% endif %}
 RUN ln -s /var/lib/awx/venv/awx/bin/awx-manage /usr/bin/awx-manage
 
 {% if build_dev|bool %}
