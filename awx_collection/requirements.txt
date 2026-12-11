@@ -1,3 +1,5 @@
 pytz==2026.6  # for schedule_rrule lookup plugin
 python-dateutil==4.0.0  # schedule_rrule
-awxkit  # For import and export modules; unpinned on purpose: CI installs the editable awxkit first and a pin here would shadow it
+# awxkit is intentionally absent: the collection integration job installs
+# the editable awxkit from the repo checkout before this file, and a pin here
+# would shadow it with the stale PyPI release. It is the file's only consumer.
