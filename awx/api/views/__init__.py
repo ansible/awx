@@ -694,27 +694,47 @@ class ScheduleZoneInfo(APIView):
         return Response({'zones': models.Schedule.get_zoneinfo(), 'links': models.Schedule.get_zoneinfo_links()})
 
 
-class LaunchConfigCredentialsBase(SubListAttachDetachAPIView):
+class LaunchConfigPromptRelationMixin:
+    """
+    Reject attaching a related object to a saved launch configuration (a
+    schedule or workflow job template node) when the related template does
+    not prompt for that relationship on launch.
+
+    Labels, credentials and instance groups of a launch configuration can only
+    be changed through these sublists, so this is where the prompt setting of
+    the template has to be enforced. The detail serializer only re-checks them
+    when the template itself changes.
+    """
+
+    def is_valid_relation(self, parent, sub, created=False):
+        if not parent.unified_job_template:
+            return {"msg": _("Cannot assign {} when related template is null.").format(self.relationship)}
+
+        ask_mapping = parent.unified_job_template.get_ask_mapping()
+
+        if self.relationship not in ask_mapping:
+            return {"msg": _("Related template cannot accept {} on launch.").format(self.relationship)}
+
+        if not getattr(parent.unified_job_template, ask_mapping[self.relationship]):
+            return {"msg": _("Related template is not configured to accept {} on launch.").format(self.relationship)}
+
+        # None means there were no validation errors
+        return None
+
+
+class LaunchConfigCredentialsBase(LaunchConfigPromptRelationMixin, SubListAttachDetachAPIView):
     model = models.Credential
     serializer_class = serializers.CredentialSerializer
     relationship = 'credentials'
     resource_purpose = 'credentials of a launch configuration'
 
     def is_valid_relation(self, parent, sub, created=False):
-        if not parent.unified_job_template:
-            return {"msg": _("Cannot assign credential when related template is null.")}
+        errors = super().is_valid_relation(parent, sub, created=created)
+        if errors is not None:
+            return errors
 
-        ask_mapping = parent.unified_job_template.get_ask_mapping()
-
-        if self.relationship not in ask_mapping:
-            return {"msg": _("Related template cannot accept {} on launch.").format(self.relationship)}
-        elif sub.passwords_needed:
+        if sub.passwords_needed:
             return {"msg": _("Credential that requires user input on launch cannot be used in saved launch configuration.")}
-
-        ask_field_name = ask_mapping[self.relationship]
-
-        if not getattr(parent.unified_job_template, ask_field_name):
-            return {"msg": _("Related template is not configured to accept credentials on launch.")}
         elif sub.unique_hash() in [cred.unique_hash() for cred in parent.credentials.all()]:
             return {
                 "msg": _("This launch configuration already provides a {credential_type} credential.").format(credential_type=sub.unique_hash(display=True))
@@ -731,12 +751,12 @@ class ScheduleCredentialsList(LaunchConfigCredentialsBase):
     resource_purpose = 'credentials of a schedule'
 
 
-class ScheduleLabelsList(LabelSubListCreateAttachDetachView):
+class ScheduleLabelsList(LaunchConfigPromptRelationMixin, LabelSubListCreateAttachDetachView):
     parent_model = models.Schedule
     resource_purpose = 'labels of a schedule'
 
 
-class ScheduleInstanceGroupList(SubListAttachDetachAPIView):
+class ScheduleInstanceGroupList(LaunchConfigPromptRelationMixin, SubListAttachDetachAPIView):
     model = models.InstanceGroup
     serializer_class = serializers.InstanceGroupSerializer
     parent_model = models.Schedule
@@ -3364,12 +3384,12 @@ class WorkflowJobTemplateNodeCredentialsList(LaunchConfigCredentialsBase):
     resource_purpose = 'credentials of a workflow job template node'
 
 
-class WorkflowJobTemplateNodeLabelsList(LabelSubListCreateAttachDetachView):
+class WorkflowJobTemplateNodeLabelsList(LaunchConfigPromptRelationMixin, LabelSubListCreateAttachDetachView):
     parent_model = models.WorkflowJobTemplateNode
     resource_purpose = 'labels of a workflow job template node'
 
 
-class WorkflowJobTemplateNodeInstanceGroupsList(SubListAttachDetachAPIView):
+class WorkflowJobTemplateNodeInstanceGroupsList(LaunchConfigPromptRelationMixin, SubListAttachDetachAPIView):
     model = models.InstanceGroup
     serializer_class = serializers.InstanceGroupSerializer
     parent_model = models.WorkflowJobTemplateNode

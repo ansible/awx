@@ -4402,9 +4402,30 @@ class LaunchConfigurationBaseSerializer(BaseSerializer):
         return ret
 
     def validate(self, attrs):
+        """
+        Validate the saved prompts against the template's ask_*_on_launch settings.
+
+        Many-to-many prompts (labels, credentials, instance_groups) cannot be
+        changed through this serializer, only through their sublist views, which
+        check the template's prompt settings on attach. They are re-validated
+        here only when unified_job_template is set on a new object or actually
+        changes. Clients such as the UI, and any PUT, resend the current
+        unified_job_template unchanged, and that must not fail on persisted
+        related objects the request did not touch.
+
+        Scalar prompts and extra_data are always validated with the full
+        persisted state as context, so checks that depend on saved values (the
+        effective inventory for slicing, saved answers to required survey
+        questions) see them even if the request did not resend them.
+
+        BaseSerializer.validate applies attrs onto self.instance, so the
+        persisted template id is captured before calling it.
+        """
         db_extra_data = {}
         if self.instance:
             db_extra_data = parse_yaml_or_json(self.instance.extra_data)
+
+        original_ujt_id = self.instance.unified_job_template_id if self.instance else None
 
         attrs = super(LaunchConfigurationBaseSerializer, self).validate(attrs)
 
@@ -4466,14 +4487,12 @@ class LaunchConfigurationBaseSerializer(BaseSerializer):
             requested_prompt_fields.add('extra_vars')
             requested_prompt_fields.add('survey_passwords')
 
-        # prompts_dict() pulls persisted M2M state (labels, credentials,
-        # instance_groups) via the instance pk.  Only re-validate the full prompt
-        # state when the caller is switching the underlying template; otherwise
-        # restrict validation to the fields the request explicitly provided.
-        if 'unified_job_template' in attrs:
+        ujt_changed = 'unified_job_template' in attrs and (self.instance is None or original_ujt_id != ujt.pk)
+        if ujt_changed:
             prompts_to_validate = mock_obj.prompts_dict()
         elif requested_prompt_fields:
-            prompts_to_validate = {k: v for k, v in mock_obj.prompts_dict().items() if k in requested_prompt_fields}
+            m2m_prompt_fields = {f.name for f in self.Meta.model._meta.many_to_many}
+            prompts_to_validate = {k: v for k, v in mock_obj.prompts_dict().items() if k not in m2m_prompt_fields}
         else:
             prompts_to_validate = None
 

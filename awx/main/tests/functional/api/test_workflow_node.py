@@ -4,7 +4,10 @@ import json
 from awx.api.versioning import reverse
 
 from awx.main.models.activity_stream import ActivityStream
+from awx.main.models.ha import InstanceGroup
+from awx.main.models.inventory import Inventory
 from awx.main.models.jobs import JobTemplate
+from awx.main.models.schedules import Schedule
 from awx.main.models.workflow import (
     WorkflowApproval,
     WorkflowApprovalTemplate,
@@ -18,6 +21,8 @@ from awx.main.scheduler import TaskManager, WorkflowManager, DependencyManager
 
 # Django
 from django.utils.timezone import now, timedelta
+
+RRULE = 'DTSTART:20300308T050000Z RRULE:FREQ=WEEKLY;INTERVAL=1'
 
 
 @pytest.fixture
@@ -75,6 +80,125 @@ def test_node_extra_data_patch_with_unprompted_labels(inventory, project, organi
     url = reverse('api:workflow_job_template_node_detail', kwargs={'pk': node.pk})
     r = patch(url, {'extra_data': {'foo': 'edited'}}, user=admin_user, expect=200)
     assert r.data['extra_data'] == {'foo': 'edited'}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('method', ['patch', 'put'])
+def test_node_update_with_unchanged_ujt_and_unprompted_m2m(method, inventory, project, organization, workflow_job_template, patch, put, admin_user):
+    """AAP-105795: the UI PATCHes and PUT always resend the current
+    unified_job_template. That must not re-validate persisted labels or
+    instance groups that the JT does not prompt for."""
+    jt = JobTemplate.objects.create(
+        inventory=inventory,
+        project=project,
+        playbook='helloworld.yml',
+        ask_variables_on_launch=True,
+        ask_labels_on_launch=False,
+        ask_instance_groups_on_launch=False,
+    )
+    node = WorkflowJobTemplateNode.objects.create(workflow_job_template=workflow_job_template, unified_job_template=jt, extra_data={'foo': 'bar'})
+    node.labels.add(Label.objects.create(name='repro-label', organization=organization))
+    node.instance_groups.add(InstanceGroup.objects.create(name='repro-ig'))
+
+    url = reverse('api:workflow_job_template_node_detail', kwargs={'pk': node.pk})
+    request = patch if method == 'patch' else put
+    r = request(url, {'unified_job_template': jt.pk, 'extra_data': {'foo': 'edited'}}, user=admin_user, expect=200)
+    assert r.data['extra_data'] == {'foo': 'edited'}
+
+
+@pytest.mark.django_db
+def test_node_switch_ujt_still_validates_persisted_labels(inventory, project, organization, workflow_job_template, patch, admin_user):
+    """Switching the node to a different JT must still reject persisted labels
+    that the new JT does not prompt for."""
+    jt_old = JobTemplate.objects.create(name='jt-old', inventory=inventory, project=project, playbook='helloworld.yml', ask_labels_on_launch=True)
+    jt_new = JobTemplate.objects.create(name='jt-new', inventory=inventory, project=project, playbook='helloworld.yml', ask_labels_on_launch=False)
+    node = WorkflowJobTemplateNode.objects.create(workflow_job_template=workflow_job_template, unified_job_template=jt_old)
+    node.labels.add(Label.objects.create(name='repro-label', organization=organization))
+
+    url = reverse('api:workflow_job_template_node_detail', kwargs={'pk': node.pk})
+    r = patch(url, {'unified_job_template': jt_new.pk}, user=admin_user, expect=400)
+    assert 'labels' in r.data
+
+
+@pytest.mark.django_db
+def test_node_slice_count_uses_node_inventory_override(project, organization, workflow_job_template, patch, admin_user):
+    """Slice count validation must see the node's saved inventory override even
+    when the request only sends job_slice_count."""
+    small_inv = Inventory.objects.create(name='small-inv', organization=organization)
+    big_inv = Inventory.objects.create(name='big-inv', organization=organization)
+    small_inv.hosts.create(name='h0')
+    for i in range(10):
+        big_inv.hosts.create(name=f'big-{i}')
+    jt = JobTemplate.objects.create(
+        name='slice-jt', inventory=small_inv, project=project, playbook='helloworld.yml', ask_inventory_on_launch=True, ask_job_slice_count_on_launch=True
+    )
+    node = WorkflowJobTemplateNode.objects.create(workflow_job_template=workflow_job_template, unified_job_template=jt, inventory=big_inv)
+
+    url = reverse('api:workflow_job_template_node_detail', kwargs={'pk': node.pk})
+    r = patch(url, {'job_slice_count': 2}, user=admin_user, expect=200)
+    assert r.data['job_slice_count'] == 2
+
+
+@pytest.mark.django_db
+def test_schedule_unrelated_prompt_keeps_saved_survey_answers(project, inventory, patch, admin_user, survey_spec_factory):
+    """Editing another prompt on a schedule must still see its saved answers to
+    required survey questions."""
+    jt = JobTemplate.objects.create(
+        name='survey-jt',
+        inventory=inventory,
+        project=project,
+        playbook='helloworld.yml',
+        ask_limit_on_launch=True,
+        survey_enabled=True,
+        survey_spec=survey_spec_factory([{'variable': 'var1', 'question_name': 'Q1', 'type': 'text', 'required': True}]),
+    )
+    schedule = Schedule.objects.create(name='sched', unified_job_template=jt, rrule=RRULE, extra_data={'var1': 'answer'})
+
+    r = patch(schedule.get_absolute_url(), {'limit': 'webservers'}, user=admin_user, expect=200)
+    assert r.data['limit'] == 'webservers'
+    assert r.data['extra_data'] == {'var1': 'answer'}
+
+
+@pytest.mark.django_db
+class TestLaunchConfigPromptRelations:
+    """Labels and instance groups of a node or schedule can only be attached
+    when the template prompts for them, like credentials."""
+
+    @pytest.fixture(params=['workflow_job_template_node', 'schedule'])
+    def launch_config(self, request, workflow_job_template, inventory, project):
+        def _make(**ask):
+            jt = JobTemplate.objects.create(inventory=inventory, project=project, playbook='helloworld.yml', **ask)
+            if request.param == 'schedule':
+                return 'schedule', Schedule.objects.create(name='sched', unified_job_template=jt, rrule=RRULE)
+            return request.param, WorkflowJobTemplateNode.objects.create(workflow_job_template=workflow_job_template, unified_job_template=jt)
+
+        return _make
+
+    @pytest.mark.parametrize('ask', [False, True])
+    def test_label_attach(self, ask, launch_config, organization, post, admin_user):
+        prefix, obj = launch_config(ask_labels_on_launch=ask)
+        label = Label.objects.create(name='a-label', organization=organization)
+        url = reverse(f'api:{prefix}_labels_list', kwargs={'pk': obj.pk})
+        r = post(url, {'id': label.pk}, user=admin_user, expect=204 if ask else 400)
+        if not ask:
+            assert 'not configured to accept labels on launch' in str(r.data['msg'])
+        assert list(obj.labels.all()) == ([label] if ask else [])
+
+    def test_label_create_rejected_is_not_left_behind(self, launch_config, organization, post, admin_user):
+        prefix, obj = launch_config(ask_labels_on_launch=False)
+        url = reverse(f'api:{prefix}_labels_list', kwargs={'pk': obj.pk})
+        post(url, {'name': 'brand-new-label', 'organization': organization.pk}, user=admin_user, expect=400)
+        assert not Label.objects.filter(name='brand-new-label').exists()
+
+    @pytest.mark.parametrize('ask', [False, True])
+    def test_instance_group_attach(self, ask, launch_config, post, admin_user):
+        prefix, obj = launch_config(ask_instance_groups_on_launch=ask)
+        ig = InstanceGroup.objects.create(name='an-ig')
+        url = reverse(f'api:{prefix}_instance_groups_list', kwargs={'pk': obj.pk})
+        r = post(url, {'id': ig.pk}, user=admin_user, expect=204 if ask else 400)
+        if not ask:
+            assert 'not configured to accept instance_groups on launch' in str(r.data['msg'])
+        assert list(obj.instance_groups.all()) == ([ig] if ask else [])
 
 
 @pytest.mark.django_db
