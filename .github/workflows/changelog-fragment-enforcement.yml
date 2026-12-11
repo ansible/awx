@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   enforce:
-    uses: ansible/actions/.github/workflows/openapi-changelog-fragment.yml@37fd7d4883cfd83f9137c95345e463429d784576
+    uses: ansible/actions/.github/workflows/openapi-changelog-fragment.yml@646c67eb5b34eeaa83432ae45691943de3eef09e
     with:
       spec-paths: "openapi.yaml"
       fragment-dir: "api_changelog/fragments"
