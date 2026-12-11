@@ -1,0 +1,23 @@
+---
+# PoC: consumer pinned to a floating `stable` tag on djyasin/actions.
+# Proves: (1) the reusable-workflow call resolves, (2) the exact commit SHA
+# it resolved to is observable (run's referenced_workflows), (3) moving the
+# tag changes what runs.
+name: "PoC: stable tag pin"
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'README.md'
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  enforce:
+    uses: djyasin/actions/.github/workflows/openapi-changelog-fragment.yml@stable
+    with:
+      spec-paths: "openapi.yaml"
+      fragment-dir: "api_changelog/fragments"
