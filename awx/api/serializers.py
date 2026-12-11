@@ -4406,6 +4406,10 @@ class LaunchConfigurationBaseSerializer(BaseSerializer):
         if self.instance:
             db_extra_data = parse_yaml_or_json(self.instance.extra_data)
 
+        # BaseSerializer.validate applies attrs onto self.instance, so record the
+        # persisted template before calling it.
+        original_ujt_id = self.instance.unified_job_template_id if self.instance else None
+
         attrs = super(LaunchConfigurationBaseSerializer, self).validate(attrs)
 
         ujt = None
@@ -4468,11 +4472,23 @@ class LaunchConfigurationBaseSerializer(BaseSerializer):
 
         # prompts_dict() pulls persisted M2M state (labels, credentials,
         # instance_groups) via the instance pk.  Only re-validate the full prompt
-        # state when the caller is switching the underlying template; otherwise
-        # restrict validation to the fields the request explicitly provided.
-        if 'unified_job_template' in attrs:
+        # state when the caller is setting or switching the underlying template;
+        # otherwise restrict validation to the fields the request explicitly
+        # provided.  Clients (the UI, PUT requests) routinely resend the current
+        # unified_job_template unchanged, which must not count as a switch.
+        ujt_changed = 'unified_job_template' in attrs and (self.instance is None or original_ujt_id != ujt.pk)
+        if ujt_changed:
             prompts_to_validate = mock_obj.prompts_dict()
         elif requested_prompt_fields:
+            # Some validations depend on persisted state that the request did not
+            # resend: slicing is checked against the effective inventory, and
+            # required survey questions against the saved answers.  Keep those
+            # as context, but still leave out labels, credentials and
+            # instance_groups.
+            if 'job_slice_count' in requested_prompt_fields:
+                requested_prompt_fields.add('inventory')
+            if getattr(ujt, 'survey_enabled', False):
+                requested_prompt_fields.update(('extra_vars', 'survey_passwords'))
             prompts_to_validate = {k: v for k, v in mock_obj.prompts_dict().items() if k in requested_prompt_fields}
         else:
             prompts_to_validate = None
