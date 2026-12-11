@@ -278,9 +278,7 @@ TESTS ?= awx/main/tests/functional/models/test_host_metric.py
 mssql-test:
 	docker run --rm --network host -e MSSQL_SA_PASSWORD \
 		-v $(shell pwd):/awx_devel/:Z --workdir=/awx_devel --entrypoint bash \
-		$(MSSQL_TEST_IMAGE) -c \
-		"dnf install -y -q unixODBC && pip install -q -r requirements/requirements_mssql.txt && \
-		 pytest --ds awx.main.tests.mssql_settings $(TESTS)"
+		$(MSSQL_TEST_IMAGE) tools/scripts/run-mssql-tests.sh $(TESTS)
 
 ## "Install" awx package in development mode.
 develop:
