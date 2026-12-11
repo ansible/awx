@@ -10,7 +10,6 @@ import json
 import logging
 import os
 import re
-import subprocess
 import tempfile
 from collections import OrderedDict
 
@@ -21,8 +20,6 @@ from dispatcherd.factories import get_control_from_settings
 from django.conf import settings
 from django.db import models, connection, transaction
 
-# psycopg
-from psycopg import sql
 from django.db.models.constraints import UniqueConstraint
 from django.db.models.functions import Length
 from django.core.exceptions import NON_FIELD_ERRORS
@@ -1176,55 +1173,44 @@ class UnifiedJob(
                 fd.seek(0)
                 return fd
         else:
-            # Note: the code in this block _intentionally_ does not use the
-            # Django ORM because of the potential size (many MB+) of
-            # `main_jobevent.stdout`; we *do not* want to generate queries
-            # here that construct model objects by fetching large gobs of
-            # data (and potentially ballooning memory usage); instead, we
-            # just want to write concatenated values of a certain column
-            # (`stdout`) directly to a file
+            # Note: the code in this block _intentionally_ does not
+            # construct model objects: potential stdout sizes run to many
+            # MB and only the concatenated `stdout` column values are
+            # wanted, streamed to a file without ballooning memory.
 
-            with connection.cursor() as cursor:
-                if enforce_max_bytes:
-                    # detect the length of all stdout for this UnifiedJob, and
-                    # if it exceeds settings.STDOUT_MAX_BYTES_DISPLAY bytes,
-                    # don't bother actually fetching the data
-                    total = self.get_event_queryset().aggregate(total=models.Sum(Length('stdout')))['total'] or 0
-                    if total > max_supported:
-                        raise StdoutMaxBytesExceeded(total, max_supported)
+            if enforce_max_bytes:
+                # detect the length of all stdout for this UnifiedJob, and
+                # if it exceeds settings.STDOUT_MAX_BYTES_DISPLAY bytes,
+                # don't bother actually fetching the data
+                total = self.get_event_queryset().aggregate(total=models.Sum(Length('stdout')))['total'] or 0
+                if total > max_supported:
+                    raise StdoutMaxBytesExceeded(total, max_supported)
 
-                tbl = self._meta.db_table + 'event'
-                where_parts = [
-                    sql.SQL('{} = {}').format(sql.Identifier(self.event_parent_key), sql.Literal(self.id)),
-                    sql.SQL("stdout != ''"),
-                ]
-                if self.has_unpartitioned_events:
-                    tbl = '_unpartitioned_' + tbl
-                else:
-                    where_parts.insert(0, sql.SQL('job_created = {}').format(sql.Literal(self.created)))
+            self._stream_event_stdout_to_fd(fd)
 
-                copy_sql = sql.SQL('COPY (SELECT stdout FROM {} WHERE {} ORDER BY start_line) TO STDOUT').format(
-                    sql.Identifier(tbl),
-                    sql.SQL(' AND ').join(where_parts),
-                )
-                # psycopg3's copy writes bytes, but callers of this
-                # function assume a str-based fd will be returned; decode
-                # .write() calls on the fly to maintain this interface
-                with cursor.copy(copy_sql) as copy:
-                    while data := copy.read():
-                        fd.write(smart_str(bytes(data)))
+            if hasattr(fd, 'name'):
+                fd.flush()
+                return codecs.open(fd.name, 'r', encoding='utf-8')
+            else:
+                fd.seek(0)
+                return fd
 
-                if hasattr(fd, 'name'):
-                    # If we're dealing with a physical file, use `sed` to clean
-                    # up escaped line sequences
-                    fd.flush()
-                    subprocess.Popen("sed -i 's/\\\\r\\\\n/\\n/g' {}".format(fd.name), shell=True).wait()
-                    return codecs.open(fd.name, 'r', encoding='utf-8')
-                else:
-                    # If we're dealing with an in-memory string buffer, use
-                    # string.replace()
-                    fd = StringIO(fd.getvalue().replace('\\r\\n', '\n'))
-                    return fd
+    def _stream_event_stdout_to_fd(self, fd):
+        """Stream event stdout to an open text-mode file descriptor.
+
+        Only non-empty event stdout streams, in start_line order, matching
+        the statement the COPY path issued: raw values in order, with the
+        literal \\r\\n escape sequences values carry (the callback stores
+        line breaks escaped) becoming real newlines — the same replacement
+        the old COPY read's sed pass performed. Values otherwise pass
+        through unmolested: event stdout self-terminates (chunks end with
+        the escaped line break), so no separator is added between rows.
+        `.iterator()` streams without caching the result (server-side
+        cursors on PostgreSQL), so jobs with hundreds of MB of stdout
+        never materialize in memory.
+        """
+        for (stdout,) in self.get_event_queryset().exclude(stdout='').order_by('start_line').values_list('stdout').iterator(chunk_size=10000):
+            fd.write(stdout.replace('\\r\\n', '\n'))
 
     def _fix_double_escapes(self, content):
         """
