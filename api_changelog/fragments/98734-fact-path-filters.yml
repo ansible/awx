@@ -1,0 +1,16 @@
+---
+title: Fact-path host filters and the ansible_facts_modified prefix field
+type:
+  - fixed
+breaking: false
+summary: >-
+  Scalar and nested ansible_facts host filters (e.g. ansible_facts__env__tier="prod") now
+  execute on SQL Server, which previously rejected them, compiling to extracted-key
+  comparisons instead of the PostgreSQL-only containment operator. Fields sharing the
+  ansible_facts prefix are no longer mistaken for fact paths: ansible_facts_modified is a
+  real Host field and filters against it previously queried ansible_facts for a key
+  "modified" on every backend, including PostgreSQL. Unquoted null in a fact filter
+  (ansible_facts__key=null) now always addresses a JSON null; previously on SQL Server
+  it could silently match the string "null". Array-membership filters (path pieces ending
+  in []) and filters whose path pieces collide with lookup names remain PostgreSQL-only
+  and are rejected with a 400 on SQL Server.

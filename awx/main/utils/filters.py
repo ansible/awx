@@ -138,8 +138,26 @@ def get_model(name):
     return apps.get_model('main', name)
 
 
+def _is_int_like(piece):
+    """True when Django would compile this path component as an array index
+    rather than an object key — int() with ValueError fallback, matching
+    django.db.models.fields.json.compile_json_path."""
+    try:
+        int(piece)
+    except (ValueError, TypeError):
+        return False
+    return True
+
+
 class SmartFilter(object):
     SEARCHABLE_RELATIONSHIP = 'ansible_facts'
+
+    @classmethod
+    def _is_fact_path(cls, k):
+        """True for the searchable relationship itself or its JSON-path
+        children — not for fields that merely share the prefix (the Host model
+        has a real ansible_facts_modified DateTimeField)."""
+        return k == cls.SEARCHABLE_RELATIONSHIP or k.startswith(cls.SEARCHABLE_RELATIONSHIP + '__')
 
     class BoolOperand(object):
         def __init__(self, t):
@@ -158,7 +176,14 @@ class SmartFilter(object):
                 # this import is intentional here to avoid a circular import
                 from ansible_base.rest_filters.rest_framework.field_lookup_backend import FieldLookupBackend
 
-                FieldLookupBackend().get_field_from_lookup(Host, k)
+                if SmartFilter._is_fact_path(k):
+                    # JSON-path keys (KeyTransform chains and the __contains
+                    # fallback) anchor entirely on the searchable relationship;
+                    # their path pieces were validated during conversion, and
+                    # the backend walker does not follow JSON transforms.
+                    FieldLookupBackend().get_field_from_lookup(Host, SmartFilter.SEARCHABLE_RELATIONSHIP)
+                else:
+                    FieldLookupBackend().get_field_from_lookup(Host, k)
                 kwargs[k] = v
                 self.result = Host.objects.filter(**kwargs)
 
@@ -182,7 +207,7 @@ class SmartFilter(object):
         '''
 
         def _json_path_to_contains(self, k, v):
-            if not k.startswith(SmartFilter.SEARCHABLE_RELATIONSHIP):
+            if not SmartFilter._is_fact_path(k):
                 v = self.strip_quotes_traditional_logic(v)
                 return (k, v)
 
@@ -205,6 +230,60 @@ class SmartFilter(object):
 
             pieces = k.split('__')
 
+            v = self.strip_quotes_json_logic(v)
+
+            # Scalar and nested-object paths compile to the KeyTransform chain
+            # on backends without JSONField __contains support (SQL Server and
+            # SQLite): mssql-django implements KeyTransform via
+            # JSON_VALUE/JSON_QUERY. Only PostgreSQL keeps __contains — the
+            # jsonb_path_ops GIN index on ansible_facts backs the containment
+            # operator, which extracted-key equality would bypass.
+            from django.db import connection
+
+            # Pieces colliding with JSONField lookup names (e.g. the fact key
+            # addressed by ansible_facts__a__contains__exact=x) must not be
+            # emitted as KeyTransform chains — Django would parse them as
+            # lookups instead of fact keys.
+            if (
+                not connection.features.supports_json_field_contains
+                and pieces
+                and pieces != ['']
+                and not any(piece.endswith('[]') for piece in pieces)
+                and not any(piece in models.JSONField.get_lookups() for piece in pieces)
+                # Integer-like components compile to array indexes in
+                # KeyTransform chains, where the containment form treats them
+                # as object keys — PostgreSQL (the reference behavior) keeps
+                # object-key semantics, so these paths stay on containment.
+                # Django's own integer detection is int() with ValueError
+                # fallback (django.db.models.fields.json.compile_json_path),
+                # which accepts "+0" and "-1" — mirror it exactly.
+                and not any(_is_int_like(piece) for piece in pieces)
+            ):
+                key = '%s__%s' % (SmartFilter.SEARCHABLE_RELATIONSHIP, '__'.join(pieces))
+                if v is None:
+                    # Unquoted null. KeyTransformExact would compare against
+                    # the *string* 'null' (JSONExact maps None to its JSON
+                    # encoding), which inverts the result on these backends:
+                    # JSON_VALUE returns SQL NULL for a JSON null, so the
+                    # comparison matches hosts whose fact is the string
+                    # "null" and never hosts whose fact is JSON null. Emit
+                    # __isnull instead, and never match the string "null".
+                    # What __isnull matches varies by backend (none of them
+                    # match PostgreSQL's containment exactly): SQL Server
+                    # (JSON_VALUE IS NULL) matches JSON null *and* missing
+                    # keys; SQLite (Django core compiles JSON_TYPE(...) IS
+                    # NULL, and JSON_TYPE of a JSON null is the string
+                    # 'null') matches missing keys only; PostgreSQL keeps
+                    # containment and matches JSON null only.
+                    # Nested caveat: for chains like a__b__isnull the backend
+                    # also matches when any ancestor level is missing or is
+                    # not an object; PostgreSQL containment stays exact there.
+                    return ('%s__isnull' % key, True)
+                return (key, v)
+
+            # Everything else — array-membership paths (the [] suffix means
+            # "array contains this value", not equality) and backends with
+            # containment support — keeps the JSONField __contains shape.
             assembled_k = '%s__contains' % (SmartFilter.SEARCHABLE_RELATIONSHIP)
             assembled_v = None
 
@@ -229,8 +308,6 @@ class SmartFilter(object):
 
                 last_v = new_v
                 last_kv = new_kv
-
-            v = self.strip_quotes_json_logic(v)
 
             if type(last_v) is list:
                 last_v.append(v)
@@ -258,6 +335,10 @@ class SmartFilter(object):
 
         def _expand_search(self, k, v):
             if 'search' not in k:
+                return None
+            if k != 'search' and SmartFilter._is_fact_path(k):
+                # JSON fact paths (e.g. ansible_facts__a__search=x) address a
+                # fact key named 'search', not a relationship search.
                 return None
 
             model, relation = None, None
