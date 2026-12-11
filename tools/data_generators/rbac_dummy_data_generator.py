@@ -9,6 +9,7 @@ from collections import defaultdict
 from optparse import make_option, OptionParser
 from datetime import datetime
 import logging
+from uuid import uuid4
 
 
 # Django
@@ -56,6 +57,7 @@ from awx.main.models import (  # noqa
 from awx.main.models.schedules import Schedule  # noqa
 
 from awx.main.signals import disable_activity_stream, disable_computed_fields  # noqa
+from awx.main.utils.common import create_partition  # noqa
 
 
 option_list = [
@@ -696,25 +698,31 @@ def make_the_data():
                     print('')
 
             print('# Creating %d job events' % n_job_events)
-            job_idx = 0
-            for n in spread(n_job_events, n_jobs):
-                job = jobs[job_idx]
-                # Check if job already has events, for idempotence
-                if not job._is_new:
+            batch_size = 100
+            for job, n in zip(jobs, spread(n_job_events, len(jobs))):
+                # Only populate events for newly generated jobs, for idempotence.
+                if not job._is_new or not n:
                     continue
-                # Bulk create in chunks with maximum chunk size
-                MAX_BULK_CREATE = 100
-                for j in range((n // MAX_BULK_CREATE) + 1):
-                    n_subgroup = MAX_BULK_CREATE
-                    if j == n / MAX_BULK_CREATE:
-                        # on final pass, create the remainder
-                        n_subgroup = n % MAX_BULK_CREATE
-                    sys.stdout.write('\r   Creating %d job events for job %d, subgroup: %d' % (n, job.id, j + 1))
+                create_partition(JobEvent._meta.db_table, start=job.created)
+                for subgroup, first_counter in enumerate(range(1, n + 1, batch_size), start=1):
+                    sys.stdout.write('\r   Creating %d job events for job %d, subgroup: %d' % (n, job.id, subgroup))
                     sys.stdout.flush()
-                    JobEvent.objects.bulk_create([JobEvent(created=now(), modified=now(), job=job, event='runner_on_ok') for i in range(n_subgroup)])
-                job_idx += 1
-                if n:
-                    print('')
+                    events = [
+                        JobEvent(
+                            job_id=job.id,
+                            job_created=job.created,
+                            counter=counter,
+                            uuid=str(uuid4()),
+                            created=now(),
+                            event='runner_on_ok',
+                        )
+                        for counter in range(first_counter, min(first_counter + batch_size, n + 1))
+                    ]
+                    modified = now()
+                    for event in events:
+                        event.modified = modified
+                    JobEvent.objects.bulk_create(events)
+                print('')
 
 
 if options['pretend']:

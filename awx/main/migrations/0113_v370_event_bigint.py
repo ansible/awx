@@ -32,10 +32,25 @@ def migrate_event_data_sqlite(apps, schema_editor):
 
 
 class FakeAlterField(migrations.AlterField):
-    def database_forwards(self, *args):
-        # this is intentionally left blank, because we're
-        # going to accomplish the migration with some custom raw SQL
-        pass
+    def database_forwards(self, app_label, schema_editor, from_state, to_state):
+        # PostgreSQL performs this change with the SQL above. SQL Server skips
+        # that SQL and must alter the existing integer ID column normally.
+        if schema_editor.connection.vendor == 'microsoft':
+            super().database_forwards(app_label, schema_editor, from_state, to_state)
+            model = to_state.apps.get_model(app_label, self.model_name)
+            if not self.allow_migrate_model(schema_editor.connection.alias, model):
+                return
+            # mssql-django drops every index while changing an IDENTITY column.
+            # On Django >= 5.1 it cannot restore historical index_together, whose
+            # metadata is retained in migration state but not model._meta.
+            legacy_indexes = from_state.models[app_label, self.model_name_lower].options.get('index_together') or set()
+            missing = set()
+            for fields in legacy_indexes:
+                columns = [model._meta.get_field(name).column for name in fields]
+                if not schema_editor._constraint_names(model, columns, index=True, unique=False):
+                    missing.add(tuple(fields))
+            if missing:
+                schema_editor.alter_index_together(model, set(), missing)
 
 
 class Migration(migrations.Migration):
