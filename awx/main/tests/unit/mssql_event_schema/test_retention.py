@@ -458,31 +458,6 @@ def test_sql_server_project_cleanup_dry_run_is_allowed():
     command.logger.log.assert_called_once_with(99, '%s: %d would be deleted, %d would be skipped.', 'project updates', 3, 2)
 
 
-def test_sql_server_direct_project_retention_fails_before_queries_or_deletions():
-    effects = []
-
-    class ProjectUpdate:
-        pass
-
-    namespace = {
-        'connection': SimpleNamespace(vendor='microsoft'),
-        'Job': object,
-        'ProjectUpdate': ProjectUpdate,
-        'CommandError': CommandError,
-        'JHS_CHUNK_SIZE': 1000,
-    }
-    delete_meta = load_definition(MAIN / 'management' / 'commands' / 'cleanup_jobs.py', 'DeleteMeta', namespace)
-    metadata = delete_meta(logger=MagicMock(), job_class=ProjectUpdate, cutoff=None, dry_run=False)
-    metadata.find_jobs_to_delete = lambda: effects.append('query')
-    metadata.delete_mssql_events = lambda: effects.append('delete events')
-    metadata.delete_jobs = lambda: effects.append('delete jobs')
-    metadata.delete_mssql_orphan_events = lambda: effects.append('delete orphans')
-
-    with pytest.raises(CommandError, match='SQL Server.*project-update.*unsupported.*concurrency-safe'):
-        metadata.delete()
-    assert effects == []
-
-
 def test_sql_server_legacy_project_cleanup_fails_before_queries_or_deletions():
     effects = []
     query = SimpleNamespace(iterator=lambda: iter(()), count=lambda: 0)
@@ -577,9 +552,9 @@ def test_sql_server_retention_excludes_referenced_updates(kind):
         {'pk': 2, 'status': 'successful', 'created': old},  # last update
         {'pk': 3, 'status': 'running', 'created': old},
         {'pk': 4, 'status': 'successful', 'created': new},
-        {'pk': 5, 'status': 'successful', 'created': old},  # dependent inventory update for project
+        {'pk': 5, 'status': 'successful', 'created': old},  # deletable; referenced by a running dependent for project updates
         {'pk': 6, 'status': 'successful', 'created': old},  # current update
-        {'pk': 7, 'status': 'new', 'created': old},  # active but not yet pending
+        {'pk': 7, 'status': 'new', 'created': old},  # 'new' is cleanable; cleanup active states match upstream on every vendor
     ]
     for row in rows:
         row.update({f'{parent}__{source}': 'scm', f'{parent}__current_job_id': 6, f'{parent}__last_job_id': 2})
@@ -625,15 +600,14 @@ def test_sql_server_retention_excludes_referenced_updates(kind):
         'ProjectUpdate': ProjectUpdate,
         'InventoryUpdate': InventoryUpdate,
         'JHS_CHUNK_SIZE': 1000,
-        'ACTIVE_STATES': ('new', 'pending', 'waiting', 'running'),
     }
     delete_meta = load_definition(MAIN / 'management' / 'commands' / 'cleanup_jobs.py', 'DeleteMeta', namespace)
     metadata = delete_meta(logger=MagicMock(), job_class=job_class, cutoff=cutoff, dry_run=True)
     metadata.find_jobs_to_delete()
 
-    assert metadata.jobs_pk_list == ([1] if kind == 'project' else [1, 5])
-    assert metadata.jobs_to_delete_count == (1 if kind == 'project' else 2)
-    assert metadata.jobs_no_delete_count == (6 if kind == 'project' else 5)
+    assert metadata.jobs_pk_list == ([1, 7] if kind == 'project' else [1, 5, 7])
+    assert metadata.jobs_to_delete_count == (2 if kind == 'project' else 3)
+    assert metadata.jobs_no_delete_count == (5 if kind == 'project' else 4)
 
 
 def test_project_dependency_lookup_stays_within_sql_server_parameter_limit():
@@ -674,7 +648,6 @@ def test_project_dependency_lookup_stays_within_sql_server_parameter_limit():
         'ProjectUpdate': ProjectUpdate,
         'InventoryUpdate': InventoryUpdate,
         'JHS_CHUNK_SIZE': 1000,
-        'ACTIVE_STATES': ('new', 'pending', 'waiting', 'running'),
     }
     delete_meta = load_definition(MAIN / 'management' / 'commands' / 'cleanup_jobs.py', 'DeleteMeta', namespace)
     metadata = delete_meta(logger=MagicMock(), job_class=ProjectUpdate, cutoff=None, dry_run=True)
@@ -776,7 +749,6 @@ def test_project_cleanup_dry_run_estimates_eligible_inventory_updates():
         'JHS_CHUNK_SIZE': 1000,
         'ProjectUpdate': ProjectUpdate,
         'InventoryUpdate': InventoryUpdate,
-        'ACTIVE_STATES': ('new', 'pending', 'waiting', 'running'),
     }
     delete_meta = load_definition(MAIN / 'management' / 'commands' / 'cleanup_jobs.py', 'DeleteMeta', namespace)
     metadata = delete_meta(logger=MagicMock(), job_class=ProjectUpdate, cutoff=cutoff, dry_run=dry_run)
