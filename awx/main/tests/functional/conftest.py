@@ -13,8 +13,6 @@ from django.http import Http404
 from django.apps import apps as global_apps
 from django.core.handlers.exception import response_for_exception
 from django.contrib.auth.models import User
-from django.core.serializers.json import DjangoJSONEncoder
-from django.db.backends.sqlite3.base import SQLiteCursorWrapper
 
 from django.db.models.signals import post_migrate
 
@@ -37,13 +35,6 @@ from awx.main.models.organization import (
     Team,
 )
 from awx.main.models.notifications import NotificationTemplate, Notification
-from awx.main.models.events import (
-    JobEvent,
-    AdHocCommandEvent,
-    ProjectUpdateEvent,
-    InventoryUpdateEvent,
-    SystemJobEvent,
-)
 from awx.main.models.workflow import WorkflowJobTemplate
 from awx.main.models.ad_hoc_commands import AdHocCommand
 from awx.main.models.execution_environments import ExecutionEnvironment
@@ -830,65 +821,6 @@ def wfjt_with_nodes(workflow_job_template_factory, organization, job_template):
 @pytest.fixture
 def wfjt_node(wfjt_with_nodes):
     return wfjt_with_nodes.workflow_job_template_nodes.all()[0]
-
-
-@pytest.fixture
-def workflow_job(wfjt):
-    return wfjt.workflow_jobs.create(name='test_workflow')
-
-
-def dumps(value):
-    return DjangoJSONEncoder().encode(value)
-
-
-# Taken from https://github.com/django-extensions/django-extensions/blob/54fe88df801d289882a79824be92d823ab7be33e/django_extensions/db/fields/json.py
-def get_db_prep_save(self, value, connection, **kwargs):
-    """Convert our JSON object to a string before we save"""
-    if value is None and self.null:
-        return None
-    # default values come in as strings; only non-strings should be
-    # run through `dumps`
-    if not isinstance(value, str):
-        value = dumps(value)
-
-    return value
-
-
-class MockCopy:
-    events = []
-    index = -1
-
-    def __init__(self):
-        self.events = []
-        for cls in (JobEvent, AdHocCommandEvent, ProjectUpdateEvent, InventoryUpdateEvent, SystemJobEvent):
-            events = list(cls.objects.order_by('start_line').values_list('stdout', flat=True))
-            if events:
-                self.events = events
-                break
-
-    def read(self):
-        self.index = self.index + 1
-        if self.index < len(self.events):
-            return memoryview(self.events[self.index].encode())
-
-        return None
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        pass
-
-
-@pytest.fixture
-def sqlite_copy(request, mocker):
-    # copy is postgres-specific, and SQLite doesn't support it; mock its
-    # behavior to test that it writes a file that contains stdout from events
-
-    def write_stdout(self, sql, params=None):
-        return MockCopy()
-
-    mocker.patch.object(SQLiteCursorWrapper, 'copy', write_stdout, create=True)
 
 
 @pytest.fixture
