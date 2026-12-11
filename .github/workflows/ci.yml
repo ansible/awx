@@ -282,6 +282,14 @@ jobs:
             --deselect awx/main/tests/functional/dab_rbac/test_dab_rbac_activity_stream.py::TestRoleAssignmentActivityStream::test_cascade_delete_does_not_record_contentless_entry
             --deselect awx/main/tests/functional/rbac/test_rbac_workflow.py::TestWorkflowJobTemplateNodeAccess::test_change_JT_no_start_perm
             --deselect awx/main/tests/unit/commands/test_inventory_import.py::TestInvalidOptions::test_invalid_options_missing_source
+      # The test container must run as root (dnf install + odbcinst.ini
+      # registration inside run-mssql-tests.sh), so reports/ comes out
+      # root-owned on the runner; give the workspace user write access back
+      # before the in-place coverage edit and artifact upload.
+      - name: Restore artifact ownership after the root container
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" reports
+
       - name: Inject PR number into coverage.xml
         if: >-
           !cancelled()
