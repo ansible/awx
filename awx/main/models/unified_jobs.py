@@ -21,6 +21,7 @@ from django.conf import settings
 from django.db import models, connection, transaction
 
 from django.db.models.constraints import UniqueConstraint
+from django.db.utils import DatabaseError
 from django.db.models.functions import Length
 from django.core.exceptions import NON_FIELD_ERRORS
 from django.utils.translation import gettext_lazy as _
@@ -1078,7 +1079,13 @@ class UnifiedJob(
 
     @property
     def result_stdout_text(self):
-        related = UnifiedJobDeprecatedStdout.objects.get(pk=self.pk)
+        try:
+            related = UnifiedJobDeprecatedStdout.objects.get(pk=self.pk)
+        except DatabaseError:
+            # Schemas built without the deprecated stdout column (fresh
+            # SQL Server test databases) simply carry no legacy stdout;
+            # the event-stream path serves the whole read.
+            return ''
         return related.result_stdout_text or ''
 
     @result_stdout_text.setter
@@ -1149,7 +1156,15 @@ class UnifiedJob(
             if not os.path.exists(settings.JOBOUTPUT_ROOT):
                 os.makedirs(settings.JOBOUTPUT_ROOT)
             fd = tempfile.NamedTemporaryFile(
-                mode='w', prefix='{}-{}-'.format(self.model_to_str(), self.pk), suffix='.out', dir=settings.JOBOUTPUT_ROOT, encoding='utf-8'
+                mode='w',
+                prefix='{}-{}-'.format(self.model_to_str(), self.pk),
+                suffix='.out',
+                dir=settings.JOBOUTPUT_ROOT,
+                encoding='utf-8',
+                # the read handle below outlives this write handle, and the
+                # file belongs to JOBOUTPUT_ROOT's purge lifecycle — so the
+                # file must survive this handle's close
+                delete=False,
             )
             from awx.main.tasks.system import purge_old_stdout_files  # circular import
 
@@ -1189,7 +1204,9 @@ class UnifiedJob(
             self._stream_event_stdout_to_fd(fd)
 
             if hasattr(fd, 'name'):
-                fd.flush()
+                # Close the write handle before reopening for reading; the
+                # COPY path leaked one tempfile handle per download.
+                fd.close()
                 return codecs.open(fd.name, 'r', encoding='utf-8')
             else:
                 fd.seek(0)

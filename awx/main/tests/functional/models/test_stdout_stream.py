@@ -81,3 +81,29 @@ def test_stringio_path_unchanged():
     assert isinstance(fd, io.StringIO)
     assert fd.read() == 'small display output\n'
     fd.close()
+
+
+@pytest.mark.django_db
+def test_legacy_column_absent_is_no_legacy_stdout():
+    """A schema without the deprecated stdout column has no legacy stdout.
+
+    Fresh SQL Server test schemas are models-built and lack the column the
+    unmanaged UnifiedJobDeprecatedStdout proxy maps onto; the legacy check
+    must read as empty rather than fail column resolution before the
+    event-stream path can run at all.
+    """
+    from django.db.utils import ProgrammingError
+
+    from awx.main.models.unified_jobs import UnifiedJobDeprecatedStdout
+
+    job = make_job_with_events([(0, 'streamed, not legacy\\r\\n')])
+    with mock.patch.object(
+        UnifiedJobDeprecatedStdout.objects,
+        'get',
+        side_effect=ProgrammingError('Invalid column name result_stdout_text'),
+    ):
+        fd = job.result_stdout_raw_handle(enforce_max_bytes=False)
+        try:
+            assert fd.read() == 'streamed, not legacy\n'
+        finally:
+            fd.close()
