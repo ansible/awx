@@ -107,3 +107,38 @@ def test_legacy_column_absent_is_no_legacy_stdout():
             assert fd.read() == 'streamed, not legacy\n'
         finally:
             fd.close()
+
+
+@pytest.mark.django_db
+def test_download_file_unlinked_once_handle_opens():
+    """The read handle holds the inode; the directory entry goes immediately.
+
+    The COPY-era lifecycle (delete-on-GC + reopen-while-open) unlinked each
+    download's temp file as soon as the read handle existed; downloads must
+    never linger in JOBOUTPUT_ROOT until the 30-day purge task.
+    """
+    import os
+
+    job = make_job_with_events([(0, 'download content\\r\\n')])
+    fd = job.result_stdout_raw_handle(enforce_max_bytes=False)
+    try:
+        assert fd.read() == 'download content\n'
+        assert not os.path.exists(fd.name)
+    finally:
+        fd.close()
+
+
+@pytest.mark.django_db
+def test_stream_failure_leaves_no_temp_file():
+    import glob
+    import os
+
+    from django.conf import settings
+
+    root = os.path.join(settings.JOBOUTPUT_ROOT, '*.out')
+    before = set(glob.glob(root))
+    job = make_job_with_events([(0, 'doomed\\r\\n')])
+    with mock.patch.object(type(job), '_stream_event_stdout_to_fd', side_effect=RuntimeError('mid-stream boom')):
+        with pytest.raises(RuntimeError):
+            job.result_stdout_raw_handle(enforce_max_bytes=False)
+    assert set(glob.glob(root)) == before

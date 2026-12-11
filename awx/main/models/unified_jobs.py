@@ -1176,41 +1176,46 @@ class UnifiedJob(
         # For older installs, this data still exists in the database; check for
         # it and use if it exists
         legacy_stdout_text = self.result_stdout_text
-        if legacy_stdout_text:
-            if enforce_max_bytes and len(legacy_stdout_text) > max_supported:
-                raise StdoutMaxBytesExceeded(len(legacy_stdout_text), max_supported)
-            fd.write(legacy_stdout_text)
-            if hasattr(fd, 'name'):
-                fd.flush()
-                return codecs.open(fd.name, 'r', encoding='utf-8')
+        try:
+            if legacy_stdout_text:
+                if enforce_max_bytes and len(legacy_stdout_text) > max_supported:
+                    raise StdoutMaxBytesExceeded(len(legacy_stdout_text), max_supported)
+                fd.write(legacy_stdout_text)
             else:
+                # Note: this block _intentionally_ does not construct model
+                # objects: potential stdout sizes run to many MB and only
+                # the concatenated `stdout` column values are wanted,
+                # streamed to a file without ballooning memory.
+
+                if enforce_max_bytes:
+                    # detect the length of all stdout for this UnifiedJob, and
+                    # if it exceeds settings.STDOUT_MAX_BYTES_DISPLAY bytes,
+                    # don't bother actually fetching the data
+                    total = self.get_event_queryset().aggregate(total=models.Sum(Length('stdout')))['total'] or 0
+                    if total > max_supported:
+                        raise StdoutMaxBytesExceeded(total, max_supported)
+
+                self._stream_event_stdout_to_fd(fd)
+
+            if not hasattr(fd, 'name'):
                 # we just wrote to this StringIO, so rewind it
                 fd.seek(0)
                 return fd
-        else:
-            # Note: the code in this block _intentionally_ does not
-            # construct model objects: potential stdout sizes run to many
-            # MB and only the concatenated `stdout` column values are
-            # wanted, streamed to a file without ballooning memory.
-
-            if enforce_max_bytes:
-                # detect the length of all stdout for this UnifiedJob, and
-                # if it exceeds settings.STDOUT_MAX_BYTES_DISPLAY bytes,
-                # don't bother actually fetching the data
-                total = self.get_event_queryset().aggregate(total=models.Sum(Length('stdout')))['total'] or 0
-                if total > max_supported:
-                    raise StdoutMaxBytesExceeded(total, max_supported)
-
-            self._stream_event_stdout_to_fd(fd)
-
+            # The download path returns a fresh read handle over the file
+            # just written; hand the inode to it and drop the directory
+            # entry right away, on success or failure — the write handle
+            # must not leak (the COPY-era code dropped it for GC) and the
+            # file must not linger in JOBOUTPUT_ROOT until the purge task.
+            fd.flush()
+            read_handle = codecs.open(fd.name, 'r', encoding='utf-8')
+        finally:
             if hasattr(fd, 'name'):
-                # Close the write handle before reopening for reading; the
-                # COPY path leaked one tempfile handle per download.
                 fd.close()
-                return codecs.open(fd.name, 'r', encoding='utf-8')
-            else:
-                fd.seek(0)
-                return fd
+                try:
+                    os.unlink(fd.name)
+                except OSError:
+                    pass
+        return read_handle
 
     def _stream_event_stdout_to_fd(self, fd):
         """Stream event stdout to an open text-mode file descriptor.
