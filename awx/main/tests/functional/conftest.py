@@ -9,6 +9,7 @@ import importlib
 
 # Django
 from django.urls import resolve
+from django.core.serializers.json import DjangoJSONEncoder
 from django.http import Http404
 from django.apps import apps as global_apps
 from django.core.handlers.exception import response_for_exception
@@ -821,6 +822,28 @@ def wfjt_with_nodes(workflow_job_template_factory, organization, job_template):
 @pytest.fixture
 def wfjt_node(wfjt_with_nodes):
     return wfjt_with_nodes.workflow_job_template_nodes.all()[0]
+
+
+@pytest.fixture
+def workflow_job(wfjt):
+    return wfjt.workflow_jobs.create(name='test_workflow')
+
+
+def dumps(value):
+    return DjangoJSONEncoder().encode(value)
+
+
+# Taken from https://github.com/django-extensions/django-extensions/blob/54fe88df801d289882a79824be92d823ab7be33e/django_extensions/db/fields/json.py
+def get_db_prep_save(self, value, connection, **kwargs):
+    """Convert our JSON object to a string before we save"""
+    if value is None and self.null:
+        return None
+    # default values come in as strings; only non-strings should be
+    # run through `dumps`
+    if not isinstance(value, str):
+        value = dumps(value)
+
+    return value
 
 
 @pytest.fixture
