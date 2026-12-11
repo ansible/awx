@@ -969,8 +969,6 @@ class SourceControlMixin(BaseTask):
 
     def _needs_source_update(self, project, project_path, branch_override):
         """Determine whether a source update sync is needed for this project."""
-        if isinstance(self.instance, InventoryUpdate):
-            return True
         if not project.scm_type:
             return False
         if not os.path.exists(project_path):
