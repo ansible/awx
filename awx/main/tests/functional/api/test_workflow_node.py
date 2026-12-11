@@ -78,6 +78,53 @@ def test_node_extra_data_patch_with_unprompted_labels(inventory, project, organi
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize('method', ['patch', 'put'])
+def test_node_extra_data_update_with_unchanged_ujt_and_unprompted_labels(
+    method, inventory, project, organization, workflow_job_template, patch, put, admin_user
+):
+    """AAP-41742 / AAP-75202: the UI PATCHes and the API browser PUTs include
+    unified_job_template (unchanged). That must not trigger re-validation of the
+    persisted labels when the JT has ask_labels_on_launch=False."""
+    jt = JobTemplate.objects.create(
+        inventory=inventory,
+        project=project,
+        playbook='helloworld.yml',
+        ask_variables_on_launch=True,
+        ask_labels_on_launch=False,
+    )
+    label = Label.objects.create(name='repro-label', organization=organization)
+
+    node = WorkflowJobTemplateNode.objects.create(
+        workflow_job_template=workflow_job_template,
+        unified_job_template=jt,
+        extra_data={'foo': 'bar'},
+    )
+    node.labels.add(label)
+
+    url = reverse('api:workflow_job_template_node_detail', kwargs={'pk': node.pk})
+    payload = {'unified_job_template': jt.pk, 'extra_data': {'foo': 'edited'}}
+    request = patch if method == 'patch' else put
+    r = request(url, payload, user=admin_user, expect=200)
+    assert r.data['extra_data'] == {'foo': 'edited'}
+
+
+@pytest.mark.django_db
+def test_node_switch_ujt_still_validates_persisted_labels(inventory, project, organization, workflow_job_template, patch, admin_user):
+    """Switching the node to a different JT must still reject persisted labels
+    that the new JT does not prompt for."""
+    jt_old = JobTemplate.objects.create(name='jt-old', inventory=inventory, project=project, playbook='helloworld.yml', ask_labels_on_launch=True)
+    jt_new = JobTemplate.objects.create(name='jt-new', inventory=inventory, project=project, playbook='helloworld.yml', ask_labels_on_launch=False)
+    label = Label.objects.create(name='repro-label', organization=organization)
+
+    node = WorkflowJobTemplateNode.objects.create(workflow_job_template=workflow_job_template, unified_job_template=jt_old)
+    node.labels.add(label)
+
+    url = reverse('api:workflow_job_template_node_detail', kwargs={'pk': node.pk})
+    r = patch(url, {'unified_job_template': jt_new.pk}, user=admin_user, expect=400)
+    assert 'labels' in r.data
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize(
     "field_name, field_value",
     [
