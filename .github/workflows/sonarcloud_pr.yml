@@ -34,7 +34,10 @@ on:
       - CI
     types:
       - completed
-permissions: read-all
+permissions:
+  contents: read
+  actions: read
+  pull-requests: write
 jobs:
   sonar-pr-analysis:
     name: SonarCloud PR Analysis

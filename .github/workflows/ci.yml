@@ -113,7 +113,7 @@ jobs:
         if: >-
           !cancelled()
           && steps.make-run.outputs.cov-report-files != ''
-        uses: codecov/codecov-action@v4
+        uses: codecov/codecov-action@b9fd7d16f6d7d1b5d2bec1a2887e65ceed900238
         with:
           fail_ci_if_error: >-
             ${{
@@ -132,7 +132,7 @@ jobs:
         if: >-
           !cancelled()
           && steps.make-run.outputs.test-result-files != ''
-        uses: codecov/test-results-action@v1
+        uses: codecov/test-results-action@0fa95f0e1eeaafde2c782583b36b28ad0d8c77d3
         with:
           fail_ci_if_error: >-
             ${{
@@ -235,7 +235,7 @@ jobs:
 
       - name: Install playbook dependencies
         run: |
-          python -m pip install docker
+          python -m pip install --only-binary :all: docker==7.2.0
 
       - name: Check Python version
         working-directory: awx
@@ -245,7 +245,7 @@ jobs:
       - name: Build AWX image
         working-directory: awx
         run: |
-          VERSION=`make version-for-buildyml` make awx-kube-build
+          VERSION=$(make version-for-buildyml) make awx-kube-build
         env:
           COMPOSE_TAG: ci
           DEV_DOCKER_TAG_BASE: local
@@ -324,7 +324,7 @@ jobs:
           # - devel
     steps:
       - name: Perform sanity testing
-        uses: ansible-community/ansible-test-gh-action@release/v1
+        uses: ansible-community/ansible-test-gh-action@6ded727edb598e670ac056a8e680ca4050bac0a3
         with:
           ansible-core-version: ${{ matrix.ansible }}
           codecov-token: ${{ secrets.CODECOV_TOKEN }}
@@ -391,8 +391,8 @@ jobs:
 
       - name: Install dependencies for running tests
         run: |
-          python -m pip install -e ./awxkit/
-          python -m pip install -r awx_collection/requirements.txt
+          python -m pip install --only-binary :all: -e ./awxkit/
+          python -m pip install --only-binary :all: -r awx_collection/requirements.txt
           hash -r  # Rehash to pick up newly installed scripts
 
       - name: Run integration tests
@@ -414,7 +414,7 @@ jobs:
         if: >-
           !cancelled()
           && steps.make-run.outputs.cov-report-files != ''
-        uses: codecov/codecov-action@v4
+        uses: codecov/codecov-action@b9fd7d16f6d7d1b5d2bec1a2887e65ceed900238
         with:
           fail_ci_if_error: >-
             ${{
@@ -465,7 +465,7 @@ jobs:
           python -m pip uninstall -y ansible ansible-core || true
 
       - name: Upgrade ansible-core
-        run: python -m pip install --upgrade ansible-core
+        run: python -m pip install --upgrade --only-binary ':all:' 'ansible-core~=2.21.7'
 
       - name: Download coverage artifacts
         uses: actions/download-artifact@v4
