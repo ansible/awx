@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import signal
+import sys
 import types
 from unittest import mock
 
@@ -259,3 +261,107 @@ def test_publish_mssql_close_on_broadcast_error():
             publish_ws_heartbeat('{"beacon": 1}')
 
         broker.close.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_run_mssql_branch_wires_and_returns_gracefully_on_sigterm():
+    """run()'s mssql branch, end to end on a stubbed broker: stale-registration
+    reaping before registration, receive task created, SIGTERM handler
+    installed, and a clean return (not an exception) when the handler fires —
+    the process-exit contract that avoids the 10s crash-delay sleep."""
+    manager = make_manager("local-web")
+    manager.retire_stale_registrations = mock.AsyncMock()
+
+    module = _stub_broker_module()
+    broker = module.Broker.return_value
+
+    broker.aprocess_notify = lambda: async_gen([])
+    broker.aclose = mock.AsyncMock()
+
+    with (
+        mock.patch("awx.main.wsrelay._is_mssql", return_value=True),
+        mock.patch("awx.main.wsrelay.RelayWebsocketStatsManager"),
+        mock.patch("ansible_base.lib.mssql.notify.get_sql_server_notify_conn_string", return_value="Server=x;Database=y"),
+        mock.patch.dict(sys.modules, {"dispatcherd.brokers.sqlserver": module}),
+        mock.patch("django.conf.settings.BROADCAST_WEBSOCKET_NEW_INSTANCE_POLL_RATE_SECONDS", 0.01),
+    ):
+        run_task = asyncio.get_running_loop().create_task(manager.run())
+        try:
+            for _ in range(500):
+                if module.Broker.call_count:
+                    break
+                await asyncio.sleep(0.01)
+            module.Broker.assert_called_once()
+            config = module.Broker.call_args[0][0]
+            assert config == {"connection_string": "Server=x;Database=y"}
+            assert module.Broker.call_args[1]["channels"] == [HEARTBEAT_CHANNEL]
+            assert module.Broker.call_args[1]["node_id"] == "local-web-wsrelay"
+
+            for _ in range(500):
+                if manager.retire_stale_registrations.await_count:
+                    break
+                await asyncio.sleep(0.01)
+            manager.retire_stale_registrations.assert_awaited_once_with(broker)
+
+            for _ in range(500):
+                if manager.on_ws_heartbeat_task and not manager.on_ws_heartbeat_task.done():
+                    break
+                await asyncio.sleep(0.01)
+            assert manager.on_ws_heartbeat_task is not None
+
+            # The SIGTERM handler was installed on the running loop; removing
+            # it both asserts installation and cleans up before loop teardown.
+            assert asyncio.get_running_loop().remove_signal_handler(signal.SIGTERM) is True
+
+            manager._handle_sigterm()
+            async with asyncio.timeout(5):
+                await run_task  # graceful return, no exception
+        finally:
+            if not run_task.done():
+                run_task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await run_task
+        broker.aclose.assert_awaited_once()
+
+
+def test_run_ws_heartbeat_payload_shape():
+    from awx.main.management.commands.run_ws_heartbeat import Command
+
+    with mock.patch("django.conf.settings.CLUSTER_HOST_ID", "web-node-a"):
+        payload = json.loads(Command().construct_payload())
+    assert payload["hostname"] == "web-node-a"
+    assert payload["action"] == "online"
+    assert "ip" in payload
+
+
+def test_run_ws_heartbeat_sigterm_publishes_offline_and_exits():
+    from awx.main.management.commands.run_ws_heartbeat import Command
+
+    with (
+        mock.patch("awx.main.management.commands.run_ws_heartbeat.publish_ws_heartbeat") as publish,
+        mock.patch("django.conf.settings.CLUSTER_HOST_ID", "web-node-a"),
+    ):
+        with pytest.raises(SystemExit) as exc:
+            Command().notify_listener_and_exit()
+        assert exc.value.code == 0
+        publish.assert_called_once()
+        assert publish.call_args[1] == {"new_connection": False}
+        assert json.loads(publish.call_args[0][0])["action"] == "offline"
+
+
+def test_run_ws_heartbeat_loop_publishes_online_each_cycle():
+    from awx.main.management.commands.run_ws_heartbeat import Command
+
+    class EvalErr(Exception):
+        pass
+
+    with (
+        mock.patch("awx.main.management.commands.run_ws_heartbeat.publish_ws_heartbeat") as publish,
+        mock.patch("django.conf.settings.CLUSTER_HOST_ID", "web-node-a"),
+        mock.patch("awx.main.management.commands.run_ws_heartbeat.time.sleep", side_effect=[None, EvalErr("stop the loop")]),
+    ):
+        with pytest.raises(EvalErr):
+            Command().do_heartbeat_loop()
+    assert publish.call_count == 2
+    for call in publish.call_args_list:
+        assert json.loads(call[0][0])["action"] == "online"

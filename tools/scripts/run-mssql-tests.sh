@@ -14,7 +14,7 @@ bash tools/scripts/register_msodbc_driver.sh
 # entrypoint's `make awx-link` bootstrap; this script bypasses the entrypoint,
 # so generate it when the mounted checkout has none (importlib.metadata lookups
 # in awx.conf fail otherwise on freshly built images without an sdist install).
-[ -d "/awx_devel/awx.egg-info" ] || python3 /awx_devel/tools/scripts/egg_info_dev > /dev/null
+[[ -d "/awx_devel/awx.egg-info" ]] || python3 /awx_devel/tools/scripts/egg_info_dev > /dev/null
 
 # App initialization on a real backend reads awx.conf settings backed by the
 # Setting model (e.g. get_auto_max_workers during dispatcherd config); the
