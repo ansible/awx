@@ -59,4 +59,4 @@ ansible-playbook -i localhost, awx_collection/tools/integration_testing.yml -e t
 
 Depending on the module, you may need special dependencies.
 For instance, the rrule lookup plugins need `pytz`.
-These will be satisfied if you install requirements in `awx_collection/requirements.txt`.
+These will be satisfied if you install `pytz` and `python-dateutil`, e.g. `python -m pip install 'pytz==2026.6' 'python-dateutil==4.0.0'`.
