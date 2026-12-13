@@ -492,8 +492,12 @@ def gather_analytics():
 
 @task(queue=get_task_queuename, timeout=600, on_duplicate='queue_one')
 def purge_old_stdout_files():
+    try:
+        files = os.listdir(settings.JOBOUTPUT_ROOT)
+    except FileNotFoundError:
+        return
     nowtime = time.time()
-    for f in os.listdir(settings.JOBOUTPUT_ROOT):
+    for f in files:
         if os.path.getctime(os.path.join(settings.JOBOUTPUT_ROOT, f)) < nowtime - settings.LOCAL_STDOUT_EXPIRE_TIME:
             os.unlink(os.path.join(settings.JOBOUTPUT_ROOT, f))
             logger.debug("Removing {}".format(os.path.join(settings.JOBOUTPUT_ROOT, f)))
