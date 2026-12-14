@@ -7,7 +7,7 @@ import logging
 from logging import Filter
 
 from django.apps import apps
-from django.db import models
+from django.db import connection, models
 from django.conf import settings
 
 from django_guid import get_guid
@@ -238,7 +238,6 @@ class SmartFilter(object):
             # JSON_VALUE/JSON_QUERY. Only PostgreSQL keeps __contains — the
             # jsonb_path_ops GIN index on ansible_facts backs the containment
             # operator, which extracted-key equality would bypass.
-            from django.db import connection
 
             # Pieces colliding with JSONField lookup names (e.g. the fact key
             # addressed by ansible_facts__a__contains__exact=x) must not be
