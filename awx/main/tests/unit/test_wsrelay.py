@@ -194,8 +194,9 @@ async def async_gen(messages, pre_sleep=0):
 
 def test_publish_pg_keeps_notifier():
     """The PostgreSQL publish path keeps pg_bus_conn's semantics exactly:
-    fresh connection per beacon in the loop, Django-connection reuse for
-    the SIGTERM offline notice."""
+    the default rides Django's persistent connection (pg_bus_conn's own
+    default, and what the old beacon loop used every beat); the kwarg
+    exists for parity with pg_bus_conn."""
     from awx.main.wsrelay import publish_ws_heartbeat
 
     with mock.patch("awx.main.wsrelay._is_mssql", return_value=False), mock.patch("awx.main.wsrelay.pg_bus_conn") as factory:
@@ -204,7 +205,7 @@ def test_publish_pg_keeps_notifier():
 
         publish_ws_heartbeat('{"beacon": 1}')
 
-        factory.assert_called_once_with(new_connection=True)
+        factory.assert_called_once_with(new_connection=False)
         conn.notify.assert_called_once_with(HEARTBEAT_CHANNEL, '{"beacon": 1}')
 
         publish_ws_heartbeat('{"bye": 1}', new_connection=False)

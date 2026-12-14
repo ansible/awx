@@ -35,13 +35,14 @@ def _is_mssql() -> bool:
     return settings.DATABASES["default"]["ENGINE"] == MSSQL_ENGINE
 
 
-def publish_ws_heartbeat(payload: str, *, new_connection: bool = True) -> None:
+def publish_ws_heartbeat(payload: str, *, new_connection: bool = False) -> None:
     """Publish a web_ws_heartbeat beacon on the configured database vendor.
 
     PostgreSQL keeps the pg_notify path and its connection semantics
-    exactly: a fresh connection per loop beacon (``new_connection=True``,
-    the default) and Django-connection reuse for the SIGTERM offline
-    notice (``new_connection=False``).
+    exactly: the beacon rides Django's persistent connection —
+    ``pg_bus_conn``'s own default and what the old beacon loop used
+    every beat — and the same connection serves the SIGTERM offline
+    notice. ``new_connection`` exists for parity with ``pg_bus_conn``.
 
     On SQL Server there is no raw NOTIFY transport — the channel only exists as
     dispatcherd registrations — so each beacon rides a short-lived
