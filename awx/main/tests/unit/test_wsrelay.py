@@ -378,6 +378,10 @@ async def test_run_pg_branch_connects_listener_and_returns_on_sigterm():
     manager.on_ws_heartbeat = mock.AsyncMock()
 
     with (
+        # Pin the PG branch on every backend: unpinned, run() would take the
+        # real mssql branch under the mssql test settings and open a live
+        # Service Broker connection (the mssql branch has its own test).
+        mock.patch("awx.main.wsrelay._is_mssql", return_value=False),
         mock.patch("awx.main.wsrelay.psycopg.AsyncConnection", **{"connect.return_value.set_autocommit": mock.AsyncMock()}) as ac,
         mock.patch("awx.main.wsrelay.RelayWebsocketStatsManager"),
         mock.patch("django.conf.settings.BROADCAST_WEBSOCKET_NEW_INSTANCE_POLL_RATE_SECONDS", 0.01),
