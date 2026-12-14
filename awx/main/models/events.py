@@ -654,10 +654,13 @@ class ProjectUpdateEvent(BasePlaybookEvent):
     class Meta:
         app_label = 'main'
         ordering = ('pk',)
+        # F() expressions use CREATE/DROP INDEX rather than ALTER TABLE ADD/DROP CONSTRAINT.
+        constraints = [
+            models.UniqueConstraint(models.F('project_update'), models.F('job_created'), models.F('counter'), name='main_projectupdateevent_counter_uniq'),
+        ]
         indexes = [
             models.Index(fields=['project_update', 'job_created', 'event']),
             models.Index(fields=['project_update', 'job_created', 'uuid']),
-            models.Index(fields=['project_update', 'job_created', 'counter']),
         ]
 
     id = models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')
@@ -792,10 +795,13 @@ class AdHocCommandEvent(BaseCommandEvent):
     class Meta:
         app_label = 'main'
         ordering = ('-pk',)
+        # F() expressions use CREATE/DROP INDEX rather than ALTER TABLE ADD/DROP CONSTRAINT.
+        constraints = [
+            models.UniqueConstraint(models.F('ad_hoc_command'), models.F('job_created'), models.F('counter'), name='main_adhoccommandevent_counter_uniq'),
+        ]
         indexes = [
             models.Index(fields=['ad_hoc_command', 'job_created', 'event']),
             models.Index(fields=['ad_hoc_command', 'job_created', 'uuid']),
-            models.Index(fields=['ad_hoc_command', 'job_created', 'counter']),
         ]
 
     EVENT_TYPES = [
@@ -897,9 +903,12 @@ class InventoryUpdateEvent(BaseCommandEvent):
     class Meta:
         app_label = 'main'
         ordering = ('-pk',)
+        # F() expressions use CREATE/DROP INDEX rather than ALTER TABLE ADD/DROP CONSTRAINT.
+        constraints = [
+            models.UniqueConstraint(models.F('inventory_update'), models.F('job_created'), models.F('counter'), name='main_inventoryupdateevent_counter_uniq'),
+        ]
         indexes = [
             models.Index(fields=['inventory_update', 'job_created', 'uuid']),
-            models.Index(fields=['inventory_update', 'job_created', 'counter']),
         ]
 
     id = models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')
@@ -942,9 +951,12 @@ class SystemJobEvent(BaseCommandEvent):
     class Meta:
         app_label = 'main'
         ordering = ('-pk',)
+        # F() expressions use CREATE/DROP INDEX rather than ALTER TABLE ADD/DROP CONSTRAINT.
+        constraints = [
+            models.UniqueConstraint(models.F('system_job'), models.F('job_created'), models.F('counter'), name='main_systemjobevent_counter_uniq'),
+        ]
         indexes = [
             models.Index(fields=['system_job', 'job_created', 'uuid']),
-            models.Index(fields=['system_job', 'job_created', 'counter']),
         ]
 
     id = models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')
