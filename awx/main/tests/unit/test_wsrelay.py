@@ -366,3 +366,69 @@ def test_run_ws_heartbeat_loop_publishes_online_each_cycle():
     assert publish.call_count == 2
     for call in publish.call_args_list:
         assert json.loads(call[0][0])["action"] == "online"
+
+
+@pytest.mark.asyncio
+async def test_run_pg_branch_connects_listener_and_returns_on_sigterm():
+    """run()'s PostgreSQL else-branch: builds the listener connection from
+    settings, starts the heartbeat task, and returns gracefully when the
+    SIGTERM flag is set (the shared done-check contract with the mssql
+    branch)."""
+    manager = make_manager("local-web")
+    manager.on_ws_heartbeat = mock.AsyncMock()
+
+    with (
+        mock.patch("awx.main.wsrelay.psycopg.AsyncConnection", **{"connect.return_value.set_autocommit": mock.AsyncMock()}) as ac,
+        mock.patch("awx.main.wsrelay.RelayWebsocketStatsManager"),
+        mock.patch("django.conf.settings.BROADCAST_WEBSOCKET_NEW_INSTANCE_POLL_RATE_SECONDS", 0.01),
+    ):
+        ac.connect = mock.AsyncMock()
+        run_task = asyncio.get_running_loop().create_task(manager.run())
+        for _ in range(500):
+            if ac.connect.await_count:
+                break
+            await asyncio.sleep(0.01)
+        ac.connect.assert_awaited_once()
+
+        manager._sigterm_received = True
+        async with asyncio.timeout(5):
+            await run_task  # graceful return, no exception
+
+    # the heartbeat task was created around the patched receiver and is
+    # cancelled by run()'s return without needing to complete
+
+
+@pytest.mark.asyncio
+async def test_on_ws_heartbeat_pg_loop_filters_and_delegates():
+    """The PostgreSQL LISTEN loop delegates valid payloads and warns on
+    malformed ones without dying (channel filter + empty payload)."""
+    manager = make_manager("local-host")
+    manager.handle_heartbeat_message = mock.AsyncMock()
+
+    good = mock.MagicMock(payload='{"action": "online"}', channel=HEARTBEAT_CHANNEL)
+    wrong_channel = mock.MagicMock(payload='{"action": "online"}', channel='other')
+    empty = mock.MagicMock(payload='', channel=HEARTBEAT_CHANNEL)
+
+    async def notifies():
+        for item in (good, empty, wrong_channel, None):
+            yield item
+
+    conn = mock.MagicMock()
+    conn.execute = mock.AsyncMock()
+    conn.notifies = mock.MagicMock(return_value=notifies())
+
+    await manager.on_ws_heartbeat(conn)
+
+    conn.execute.assert_awaited_once_with(f"LISTEN {HEARTBEAT_CHANNEL}")
+    manager.handle_heartbeat_message.assert_awaited_once_with('{"action": "online"}')
+
+
+def test_run_ws_heartbeat_handle_registers_signals_and_starts_loop():
+    from awx.main.management.commands import run_ws_heartbeat as cmd_module
+    from awx.main.management.commands.run_ws_heartbeat import Command
+
+    with mock.patch.object(cmd_module, "signal") as sig, mock.patch.object(Command, "do_heartbeat_loop") as loop:
+        Command().handle()
+    assert loop.call_count == 1
+    assert sig.signal.call_count == 2
+    assert {c.args[0] for c in sig.signal.call_args_list} == {sig.SIGTERM, sig.SIGINT}
