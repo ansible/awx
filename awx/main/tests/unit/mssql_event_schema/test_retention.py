@@ -1004,6 +1004,99 @@ def test_sql_server_orphan_reclamation_dry_run_estimates_without_deleting():
     assert call.args[2] == 1
 
 
+def test_orphan_pk_window_stays_below_lock_escalation_threshold():
+    # A fully dense window acquires one key lock per row plus intent
+    # locks, and SQL Server escalates to a table lock at ~5,000 locks on
+    # one object (intent locks count toward the trigger, and builds
+    # differ between >= and >). Dense windows are the common case —
+    # event pks are identity-sequential — so the window must sit below
+    # the trigger with real margin, or reclamation escalates and blocks
+    # the callback receiver's concurrent event inserts.
+    source = (MAIN / 'management' / 'commands' / 'cleanup_jobs.py').read_text()
+    window = next(
+        node.value.value
+        for node in ast.parse(source).body
+        if isinstance(node, ast.Assign) and any(getattr(target, 'id', None) == 'MSSQL_ORPHAN_PK_WINDOW' for target in node.targets)
+    )
+    assert window < 5_000
+
+
+def test_sql_server_orphan_reclamation_logs_real_run_summary():
+    cutoff = datetime(2026, 1, 1, tzinfo=UTC)
+    old = cutoff - timedelta(days=1)
+    events = {1: (9, old), 2: (9, old)}
+    logger = MagicMock()
+
+    class OuterRef:
+        def __init__(self, name):
+            self.name = name
+
+    class Exists:
+        def __init__(self, parent_query):
+            self.parent_query = parent_query
+
+        def __invert__(self):
+            return self
+
+    class JobManager:
+        def filter(self, **kwargs):
+            return set()  # every old event is an orphan
+
+    class EventQuery:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def filter(self, *args, **kwargs):
+            if 'job_created__lt' in kwargs:
+                return EventQuery(self.rows)
+            if kwargs:
+                return EventQuery({pk: row for pk, row in self.rows.items() if kwargs['pk__gte'] <= pk < kwargs['pk__lt']})
+            return EventQuery(self.rows)
+
+        def aggregate(self, **kwargs):
+            return {'min': min(self.rows), 'max': max(self.rows)}
+
+        def delete(self):
+            deleted = [pk for pk in self.rows if pk in events]
+            for pk in deleted:
+                del events[pk]
+            return len(deleted), {}
+
+    class Event:
+        objects = EventQuery(events)
+
+    class JobClass:
+        objects = JobManager()
+        event_class = Event
+        event_parent_key = classmethod(lambda cls: 'job_id')
+
+    namespace = {
+        'connection': SimpleNamespace(vendor='microsoft'),
+        'Job': object,
+        'ProjectUpdate': type('ProjectUpdate', (), {}),
+        'JHS_CHUNK_SIZE': 1000,
+        'MSSQL_ORPHAN_PK_WINDOW': 10,
+        'OuterRef': OuterRef,
+        'Exists': Exists,
+        'transaction': SimpleNamespace(atomic=nullcontext),
+        'Min': Min,
+        'Max': Max,
+    }
+    delete_meta = load_definition(MAIN / 'management' / 'commands' / 'cleanup_jobs.py', 'DeleteMeta', namespace)
+    metadata = delete_meta(logger=logger, job_class=JobClass, cutoff=cutoff, dry_run=False)
+
+    metadata.delete_mssql_orphan_events()
+
+    # A real run must surface the total it reclaimed at the summary
+    # level, mirroring the dry-run estimate: the only other lines are
+    # per-window debug, invisible at default verbosity, so under-delivery
+    # (e.g. a wrong parent-key mapping deleting nothing) would otherwise
+    # be silent.
+    logger.log.assert_any_call(99, '%d orphan %s row(s) reclaimed.', 2, 'Event')
+    assert metadata.orphan_events_deleted_count == 2
+    assert events == {}
+
+
 def test_sql_server_delete_mssql_events_skips_empty_job_selection_without_logging():
     class Event:
         @staticmethod

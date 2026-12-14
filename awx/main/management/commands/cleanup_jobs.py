@@ -56,8 +56,11 @@ JHS_CHUNK_SIZE = 1000
 # reclamation deletes in primary-key windows sized to stay below that
 # threshold, committing after each window, so an escalated table lock
 # can never block the callback receiver's concurrent event inserts for
-# longer than one window.
-MSSQL_ORPHAN_PK_WINDOW = 5_000
+# longer than one window. A fully dense window acquires one key lock
+# per row plus intent locks — which also count toward the trigger, and
+# builds differ between >= and > at 5,000 — so the window sits clearly
+# below it.
+MSSQL_ORPHAN_PK_WINDOW = 4_000
 
 
 def _ensure_project_cleanup_supported(dry_run):
@@ -280,6 +283,8 @@ class DeleteMeta:
             if self.logger and deleted:
                 self.logger.debug('Reclaimed %d orphan %s rows in pk window %d-%d', deleted, event_model.__name__, start, end)
             start = end
+        if self.logger:
+            self.logger.log(99, '%d orphan %s row(s) reclaimed.', self.orphan_events_deleted_count, event_model.__name__)
         return self.orphan_events_deleted_count
 
     def find_partitions_to_drop(self):
