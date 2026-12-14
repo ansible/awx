@@ -2,6 +2,7 @@ from unittest import mock  # noqa
 import pytest
 
 from awx.api.versioning import reverse
+from awx.main.models import Credential
 
 """
     def run_test_ad_hoc_command(self, **kwargs):
@@ -85,6 +86,19 @@ def test_user_post_ad_hoc_command_list(alice, post_adhoc, inventory, machine_cre
     inventory.adhoc_role.members.add(alice)
     machine_credential.use_role.members.add(alice)
     post_adhoc(reverse('api:ad_hoc_command_list'), {}, alice, expect=201)
+
+
+@pytest.mark.django_db
+def test_user_post_ad_hoc_with_existing_user_owned_credential(alice, post_adhoc, inventory, credentialtype_ssh, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = False
+    cred = Credential.objects.create(
+        credential_type=credentialtype_ssh,
+        name='adhoc-personal',
+        inputs={'username': 'test_user', 'password': 'pas4word'},
+    )
+    cred.admin_role.members.add(alice)
+    inventory.adhoc_role.members.add(alice)
+    post_adhoc(reverse('api:ad_hoc_command_list'), {'credential': cred.pk}, alice, expect=201)
 
 
 @pytest.mark.django_db

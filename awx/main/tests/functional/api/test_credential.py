@@ -5,7 +5,7 @@ import pytest
 
 from django.utils.encoding import smart_str
 
-from awx.main.models import AdHocCommand, Credential, CredentialType, Job, JobTemplate, InventorySource, Project, WorkflowJobNode
+from awx.main.models import ActivityStream, AdHocCommand, Credential, CredentialType, Job, JobTemplate, InventorySource, Organization, Project, WorkflowJobNode
 from awx.main.utils import decrypt_field
 from awx.api.versioning import reverse
 
@@ -18,19 +18,32 @@ EXAMPLE_ENCRYPTED_PRIVATE_KEY = '-----BEGIN PRIVATE KEY-----\nProc-Type: 4,ENCRY
 
 
 @pytest.mark.django_db
-def test_create_user_credential_via_credentials_list(post, get, alice, credentialtype_ssh, setup_managed_roles):
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_create_user_credential_via_credentials_list(post, get, alice, credentialtype_ssh, setup_managed_roles, allow_user_owned, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
     params = {
         'credential_type': 1,
         'inputs': {'username': 'someusername'},
         'user': alice.id,
         'name': 'Some name',
     }
+    before = Credential.objects.count()
     response = post(reverse('api:credential_list'), params, alice)
-    assert response.status_code == 201
-
-    response = get(reverse('api:credential_list'), alice)
-    assert response.status_code == 200
-    assert response.data['count'] == 1
+    if allow_user_owned:
+        assert response.status_code == 201
+        assert ActivityStream.objects.filter(credential__pk=response.data['id'], operation='create').exists()
+        response = get(reverse('api:credential_list'), alice)
+        assert response.status_code == 200
+        assert response.data['count'] == 1
+    else:
+        assert response.status_code == 403
+        assert 'ALLOW_USER_OWNED_CREDENTIAL_CREATION' in str(response.data['detail'])
+        assert Credential.objects.count() == before
+        assert not Credential.objects.filter(name='Some name').exists()
+        response = get(reverse('api:credential_list'), alice)
+        assert response.status_code == 200
+        assert response.data['count'] == 0
+        assert 'Some name' not in [row['name'] for row in response.data['results']]
 
 
 @pytest.mark.django_db
@@ -69,7 +82,9 @@ def test_credential_validation_error_with_multiple_owner_fields(post, admin, ali
 
 
 @pytest.mark.django_db
-def test_create_user_credential_via_user_credentials_list(post, get, alice, credentialtype_ssh, setup_managed_roles):
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_create_user_credential_via_user_credentials_list(post, get, alice, credentialtype_ssh, setup_managed_roles, allow_user_owned, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
     params = {
         'credential_type': 1,
         'inputs': {'username': 'someusername'},
@@ -77,29 +92,34 @@ def test_create_user_credential_via_user_credentials_list(post, get, alice, cred
         'name': 'Some name',
     }
     response = post(reverse('api:user_credentials_list', kwargs={'pk': alice.pk}), params, alice)
-    assert response.status_code == 201
-
-    response = get(reverse('api:user_credentials_list', kwargs={'pk': alice.pk}), alice)
-    assert response.status_code == 200
-    assert response.data['count'] == 1
+    if allow_user_owned:
+        assert response.status_code == 201
+        response = get(reverse('api:user_credentials_list', kwargs={'pk': alice.pk}), alice)
+        assert response.status_code == 200
+        assert response.data['count'] == 1
+    else:
+        assert response.status_code == 403
+        assert 'ALLOW_USER_OWNED_CREDENTIAL_CREATION' in str(response.data['detail'])
 
 
 @pytest.mark.django_db
-def test_create_user_credential_via_credentials_list_xfail(post, alice, bob):
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_create_user_credential_via_credentials_list_xfail(post, alice, bob, allow_user_owned, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
     params = {
         'credential_type': 1,
         'inputs': {'username': 'someusername'},
         'user': bob.id,
         'name': 'Some name',
     }
-    params['user'] = bob.id
-    params['name'] = 'Some name'
     response = post(reverse('api:credential_list'), params, alice)
     assert response.status_code == 403
 
 
 @pytest.mark.django_db
-def test_create_user_credential_via_user_credentials_list_xfail(post, alice, bob):
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_create_user_credential_via_user_credentials_list_xfail(post, alice, bob, allow_user_owned, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
     params = {
         'credential_type': 1,
         'inputs': {'username': 'someusername'},
@@ -116,7 +136,9 @@ def test_create_user_credential_via_user_credentials_list_xfail(post, alice, bob
 
 
 @pytest.mark.django_db
-def test_create_team_credential(post, get, team, organization, org_admin, team_member, credentialtype_ssh):
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_create_team_credential(post, get, team, organization, org_admin, team_member, credentialtype_ssh, allow_user_owned, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
     params = {
         'credential_type': 1,
         'inputs': {'username': 'someusername'},
@@ -164,7 +186,9 @@ def test_create_team_credential_by_urelated_user_xfail(post, team, organization,
 
 
 @pytest.mark.django_db
-def test_create_team_credential_by_team_member_xfail(post, team, organization, alice, team_member):
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_create_team_credential_by_team_member_xfail(post, team, organization, alice, team_member, allow_user_owned, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
     # Members can't add credentials, only org admins.. for now?
     params = {
         'credential_type': 1,
@@ -362,7 +386,9 @@ def test_sa_grant_private_credential_to_team_through_team_roles(post, credential
 
 
 @pytest.mark.django_db
-def test_create_org_credential_as_not_admin(post, organization, org_member, credentialtype_ssh):
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_create_org_credential_as_not_admin(post, organization, org_member, credentialtype_ssh, allow_user_owned, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
     params = {
         'credential_type': 1,
         'inputs': {'username': 'someusername'},
@@ -374,7 +400,9 @@ def test_create_org_credential_as_not_admin(post, organization, org_member, cred
 
 
 @pytest.mark.django_db
-def test_create_org_credential_as_admin(post, organization, org_admin, credentialtype_ssh):
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_create_org_credential_as_admin(post, organization, org_admin, credentialtype_ssh, allow_user_owned, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
     params = {
         'credential_type': 1,
         'inputs': {'username': 'someusername'},
@@ -383,6 +411,294 @@ def test_create_org_credential_as_admin(post, organization, org_admin, credentia
     }
     response = post(reverse('api:credential_list'), params, org_admin)
     assert response.status_code == 201
+
+
+_OMIT = object()
+
+
+def _user_owned_payload(credential_type, owner, name, inputs=None, organization=_OMIT):
+    payload = {
+        'credential_type': credential_type.pk,
+        'inputs': inputs if inputs is not None else {'username': 'someusername'},
+        'user': owner.pk,
+        'name': name,
+    }
+    if organization is not _OMIT:
+        payload['organization'] = organization
+    return payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('persona', ['rando', 'system_auditor', 'org_auditor'])
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+@pytest.mark.parametrize('by_user_sublist', [False, True])
+def test_user_owned_create_follows_setting(post, request, credentialtype_ssh, persona, allow_user_owned, by_user_sublist, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
+    caller = request.getfixturevalue(persona)
+    params = _user_owned_payload(credentialtype_ssh, caller, 'personal-%s' % persona)
+    if by_user_sublist:
+        url = reverse('api:user_credentials_list', kwargs={'pk': caller.pk})
+    else:
+        url = reverse('api:credential_list')
+    response = post(url, params, caller)
+    if allow_user_owned:
+        assert response.status_code == 201
+    else:
+        assert response.status_code == 403
+        assert 'ALLOW_USER_OWNED_CREDENTIAL_CREATION' in str(response.data['detail'])
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+@pytest.mark.parametrize('by_user_sublist', [False, True])
+def test_superuser_user_owned_create(post, admin, alice, credentialtype_ssh, allow_user_owned, by_user_sublist, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
+    for owner in (admin, alice):
+        params = _user_owned_payload(credentialtype_ssh, owner, 'su-%s-%s' % (owner.username, by_user_sublist))
+        if by_user_sublist:
+            url = reverse('api:user_credentials_list', kwargs={'pk': owner.pk})
+        else:
+            url = reverse('api:credential_list')
+        response = post(url, params, admin)
+        assert response.status_code == 201
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('manage_org_auth', [False, True])
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_org_admin_user_owned_create(post, org_admin, org_member, credentialtype_ssh, manage_org_auth, allow_user_owned, settings):
+    settings.MANAGE_ORGANIZATION_AUTH = manage_org_auth
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
+    for owner, name in ((org_admin, 'org-admin-self'), (org_member, 'org-admin-member')):
+        response = post(reverse('api:credential_list'), _user_owned_payload(credentialtype_ssh, owner, name), org_admin)
+        if allow_user_owned:
+            assert response.status_code == 201
+        else:
+            assert response.status_code == 403
+            assert 'ALLOW_USER_OWNED_CREDENTIAL_CREATION' in str(response.data['detail'])
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_credential_admin_user_owned_and_org_creates(post, organization, alice, credentialtype_ssh, allow_user_owned, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
+    organization.credential_admin_role.members.add(alice)
+    personal = _user_owned_payload(credentialtype_ssh, alice, 'cred-admin-personal')
+    response = post(reverse('api:credential_list'), personal, alice)
+    if allow_user_owned:
+        assert response.status_code == 201
+    else:
+        assert response.status_code == 403
+        assert 'ALLOW_USER_OWNED_CREDENTIAL_CREATION' in str(response.data['detail'])
+    org_params = {
+        'credential_type': credentialtype_ssh.pk,
+        'inputs': {'username': 'someusername'},
+        'name': 'cred-admin-org',
+        'organization': organization.pk,
+    }
+    assert post(reverse('api:credential_list'), org_params, alice).status_code == 201
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_user_in_two_orgs_create_scope(post, alice, credentialtype_ssh, allow_user_owned, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
+    admin_org = Organization.objects.create(name='admin-org')
+    member_org = Organization.objects.create(name='member-org')
+    cred_admin_org = Organization.objects.create(name='cred-admin-org')
+    admin_org.member_role.members.add(alice)
+    admin_org.admin_role.members.add(alice)
+    member_org.member_role.members.add(alice)
+    cred_admin_org.credential_admin_role.members.add(alice)
+
+    personal = post(reverse('api:credential_list'), _user_owned_payload(credentialtype_ssh, alice, 'two-org-personal'), alice)
+    if allow_user_owned:
+        assert personal.status_code == 201
+    else:
+        assert personal.status_code == 403
+
+    member_only = {
+        'credential_type': credentialtype_ssh.pk,
+        'inputs': {'username': 'someusername'},
+        'name': 'member-only-org',
+        'organization': member_org.pk,
+    }
+    assert post(reverse('api:credential_list'), member_only, alice).status_code == 403
+    for org, name in ((admin_org, 'admin-org-cred'), (cred_admin_org, 'cred-admin-org-cred')):
+        params = {
+            'credential_type': credentialtype_ssh.pk,
+            'inputs': {'username': 'someusername'},
+            'name': name,
+            'organization': org.pk,
+        }
+        assert post(reverse('api:credential_list'), params, alice).status_code == 201
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_non_superuser_missing_owner_stays_forbidden(post, alice, credentialtype_ssh, allow_user_owned, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
+    params = {'credential_type': credentialtype_ssh.pk, 'inputs': {'username': 'someusername'}, 'name': 'no-owner'}
+    assert post(reverse('api:credential_list'), params, alice).status_code == 403
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_superuser_user_and_organization_is_invalid(post, admin, alice, organization, credentialtype_ssh, allow_user_owned, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
+    params = {
+        'credential_type': credentialtype_ssh.pk,
+        'inputs': {'username': 'someusername'},
+        'user': alice.pk,
+        'organization': organization.pk,
+        'name': 'user-and-org',
+    }
+    response = post(reverse('api:credential_list'), params, admin)
+    assert response.status_code == 400
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_non_superuser_string_user_stays_bad_request(post, alice, credentialtype_ssh, allow_user_owned, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
+    params = {
+        'credential_type': credentialtype_ssh.pk,
+        'inputs': {'username': 'someusername'},
+        'user': 'asdf',
+        'name': 'string-user',
+    }
+    response = post(reverse('api:credential_list'), params, alice)
+    assert response.status_code == 400
+    assert 'Bad data found in related field user.' in str(response.data['detail'])
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_null_organization_with_user_is_user_owned(post, alice, credentialtype_ssh, allow_user_owned, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
+    params = _user_owned_payload(credentialtype_ssh, alice, 'null-org', organization=None)
+    response = post(reverse('api:credential_list'), params, alice)
+    if allow_user_owned:
+        assert response.status_code == 201
+    else:
+        assert response.status_code == 403
+        assert 'ALLOW_USER_OWNED_CREDENTIAL_CREATION' in str(response.data['detail'])
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_superuser_null_user_without_organization_is_invalid(post, admin, credentialtype_ssh, allow_user_owned, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
+    params = {
+        'credential_type': credentialtype_ssh.pk,
+        'inputs': {'username': 'someusername'},
+        'user': None,
+        'name': 'null-user',
+    }
+    response = post(reverse('api:credential_list'), params, admin)
+    assert response.status_code == 400
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('kind', ['machine', 'vault'])
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_user_owned_create_ignores_credential_type(post, alice, credentialtype_ssh, credentialtype_vault, kind, allow_user_owned, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
+    if kind == 'machine':
+        params = _user_owned_payload(credentialtype_ssh, alice, 'type-machine', inputs={'username': 'someusername'})
+    else:
+        params = _user_owned_payload(credentialtype_vault, alice, 'type-vault', inputs={'vault_password': 'secret'})
+    response = post(reverse('api:credential_list'), params, alice)
+    if allow_user_owned:
+        assert response.status_code == 201
+    else:
+        assert response.status_code == 403
+
+
+@pytest.mark.django_db
+def test_credential_list_options_still_advertises_post(options, rando, admin):
+    for user in (rando, admin):
+        response = options(reverse('api:credential_list'), user, expect=200)
+        assert 'POST' in response.data['actions']
+
+
+@pytest.mark.django_db
+def test_existing_user_owned_credential_stays_usable(get, patch, delete, alice, bob, credentialtype_ssh, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = False
+    cred = Credential.objects.create(credential_type=credentialtype_ssh, name='existing-personal', inputs={'username': 'someone'})
+    cred.admin_role.members.add(alice)
+    detail_url = reverse('api:credential_detail', kwargs={'pk': cred.pk})
+    assert get(detail_url, alice).status_code == 200
+    assert patch(detail_url, {'description': 'still mine'}, alice).status_code == 200
+    assert patch(detail_url, {'inputs': {'username': 'someone-else'}}, alice).status_code == 200
+    listing = get(reverse('api:credential_list'), bob)
+    assert cred.pk not in [row['id'] for row in listing.data['results']]
+    assert get(detail_url, bob).status_code == 403
+    assert delete(detail_url, alice).status_code == 204
+
+
+@pytest.mark.django_db
+def test_managed_credential_modify_and_delete_stay_forbidden(patch, delete, admin, credentialtype_ssh, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = False
+    cred = Credential.objects.create(credential_type=credentialtype_ssh, name='managed-cred', inputs={'username': 'someone'}, managed=True)
+    detail_url = reverse('api:credential_detail', kwargs={'pk': cred.pk})
+    patched = patch(detail_url, {'description': 'nope'}, admin)
+    assert patched.status_code == 403
+    assert 'Modifications not allowed for managed credentials' in str(patched.data['detail'])
+    removed = delete(detail_url, admin)
+    assert removed.status_code == 403
+    assert 'Deletion not allowed for managed credentials' in str(removed.data['detail'])
+
+
+@pytest.mark.django_db
+def test_user_owned_credential_setting_is_superuser_only(get, patch, alice, admin):
+    url = reverse('api:setting_singleton_detail', kwargs={'category_slug': 'system'})
+    denied = patch(url, {'ALLOW_USER_OWNED_CREDENTIAL_CREATION': True}, alice)
+    assert denied.status_code == 403
+    assert patch(url, {'ALLOW_USER_OWNED_CREDENTIAL_CREATION': True}, admin).status_code == 200
+    assert get(url, admin).data['ALLOW_USER_OWNED_CREDENTIAL_CREATION'] is True
+    assert patch(url, {'ALLOW_USER_OWNED_CREDENTIAL_CREATION': False}, admin).status_code == 200
+    assert get(url, admin).data['ALLOW_USER_OWNED_CREDENTIAL_CREATION'] is False
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_org_admin_patch_clears_credential_organization(patch, org_credential, org_admin, allow_user_owned, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
+    response = patch(reverse('api:credential_detail', kwargs={'pk': org_credential.pk}), {'organization': None}, org_admin)
+    org_credential.refresh_from_db()
+    if allow_user_owned:
+        assert response.status_code == 200
+        assert org_credential.organization_id is None
+    else:
+        assert response.status_code == 403
+        assert 'ALLOW_USER_OWNED_CREDENTIAL_CREATION' in str(response.data['detail'])
+        assert org_credential.organization_id is not None
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_credential_object_admin_cannot_clear_organization(patch, org_credential, alice, allow_user_owned, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
+    org_credential.admin_role.members.add(alice)
+    response = patch(reverse('api:credential_detail', kwargs={'pk': org_credential.pk}), {'organization': None}, alice)
+    assert response.status_code == 403
+    assert 'ALLOW_USER_OWNED_CREDENTIAL_CREATION' not in str(response.data)
+    org_credential.refresh_from_db()
+    assert org_credential.organization_id is not None
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_org_admin_does_not_see_member_user_owned_credential(get, org_admin, org_member, credentialtype_ssh, allow_user_owned, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
+    cred = Credential.objects.create(credential_type=credentialtype_ssh, name='personal-cred', inputs={'username': 'someone'})
+    cred.admin_role.members.add(org_member)
+    listing = get(reverse('api:credential_list'), org_admin)
+    assert listing.status_code == 200
+    assert cred.pk not in [row['id'] for row in listing.data['results']]
+    detail = get(reverse('api:credential_detail', kwargs={'pk': cred.pk}), org_admin)
+    assert detail.status_code == 403
 
 
 @pytest.mark.django_db

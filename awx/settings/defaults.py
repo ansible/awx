@@ -740,6 +740,7 @@ CALLBACK_QUEUE = "callback_tasks"
 # Note: This setting may be overridden by database settings.
 ORG_ADMINS_CAN_SEE_ALL_USERS = True
 MANAGE_ORGANIZATION_AUTH = True
+ALLOW_USER_OWNED_CREDENTIAL_CREATION = False
 DISABLE_LOCAL_AUTH = False
 
 # Note: This setting may be overridden by database settings.
