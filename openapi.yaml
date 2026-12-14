@@ -32894,6 +32894,13 @@ components:
           title: Organization Admins Can Manage Users and Teams
           description: Controls whether any Organization Admin has the privileges
             to create and manage users and teams.
+        ALLOW_USER_OWNED_CREDENTIAL_CREATION:
+          type: boolean
+          default: false
+          description: When disabled, non-superusers cannot create new user-owned
+            credentials. Organization and team credential creation is unchanged. Existing
+            user-owned credentials stay usable. Set this to true to restore the previous
+            create behavior.
         TOWER_URL_BASE:
           type: string
           minLength: 1
@@ -36108,6 +36115,13 @@ components:
           title: Organization Admins Can Manage Users and Teams
           description: Controls whether any Organization Admin has the privileges
             to create and manage users and teams.
+        ALLOW_USER_OWNED_CREDENTIAL_CREATION:
+          type: boolean
+          default: false
+          description: When disabled, non-superusers cannot create new user-owned
+            credentials. Organization and team credential creation is unchanged. Existing
+            user-owned credentials stay usable. Set this to true to restore the previous
+            create behavior.
         TOWER_URL_BASE:
           type: string
           default: https://platformhost
@@ -37073,6 +37087,13 @@ components:
           title: Organization Admins Can Manage Users and Teams
           description: Controls whether any Organization Admin has the privileges
             to create and manage users and teams.
+        ALLOW_USER_OWNED_CREDENTIAL_CREATION:
+          type: boolean
+          default: false
+          description: When disabled, non-superusers cannot create new user-owned
+            credentials. Organization and team credential creation is unchanged. Existing
+            user-owned credentials stay usable. Set this to true to restore the previous
+            create behavior.
         TOWER_URL_BASE:
           type: string
           minLength: 1

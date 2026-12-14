@@ -65,6 +65,20 @@ register(
 )
 
 register(
+    'ALLOW_USER_OWNED_CREDENTIAL_CREATION',
+    field_class=fields.BooleanField,
+    default=False,
+    label=_('Allow User-Owned Credential Creation'),
+    help_text=_(
+        'When disabled, non-superusers cannot create new user-owned credentials. '
+        'Organization and team credential creation is unchanged. Existing user-owned credentials stay usable. '
+        'Set this to true to restore the previous create behavior.'
+    ),
+    category=_('System'),
+    category_slug='system',
+)
+
+register(
     'TOWER_URL_BASE',
     field_class=fields.URLField,
     schemes=('http', 'https'),

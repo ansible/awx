@@ -2,7 +2,7 @@ import pytest
 
 from ansible_base.lib.testing.util import feature_flag_enabled, feature_flag_disabled
 
-from awx.main.models import CredentialInputSource
+from awx.main.models import Credential, CredentialInputSource
 from awx.api.versioning import reverse
 
 
@@ -222,6 +222,25 @@ def test_input_source_create_rbac(get, post, patch, delete, alice, vault_credent
     response = post(list_url, params, alice)
     assert response.status_code == 201
     assert CredentialInputSource.objects.count() == 1
+
+
+@pytest.mark.django_db
+def test_input_source_create_on_existing_user_owned_credential(post, alice, credentialtype_vault, external_credential, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = False
+    target = Credential.objects.create(credential_type=credentialtype_vault, name='vault-personal', inputs={'vault_password': 'secret'})
+    target.admin_role.members.add(alice)
+    external_credential.use_role.members.add(alice)
+    response = post(
+        reverse('api:credential_input_source_list'),
+        {
+            'target_credential': target.pk,
+            'source_credential': external_credential.pk,
+            'input_field_name': 'vault_password',
+            'metadata': {'key': 'some_key'},
+        },
+        alice,
+    )
+    assert response.status_code == 201
 
 
 @pytest.mark.django_db

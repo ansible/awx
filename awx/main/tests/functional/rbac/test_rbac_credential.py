@@ -2,6 +2,8 @@ import pytest
 
 from unittest import mock
 
+from rest_framework.exceptions import PermissionDenied
+
 from awx.main.access import CredentialAccess
 from awx.main.models.credential import Credential
 from django.contrib.auth.models import User
@@ -25,18 +27,41 @@ def test_credential_access_superuser():
 
 
 @pytest.mark.django_db
-def test_credential_access_self(rando):
+def test_credential_access_empty_still_allows_post(rando):
     access = CredentialAccess(rando)
-    assert access.can_add({'user': rando.pk})
+    assert access.can_add(None)
+    assert access.can_add({})
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_credential_access_self(rando, allow_user_owned):
+    access = CredentialAccess(rando)
+    with mock.patch('awx.main.access.settings') as settings_mock:
+        settings_mock.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
+        if allow_user_owned:
+            assert access.can_add({'user': rando.pk})
+        else:
+            with pytest.raises(PermissionDenied):
+                access.can_add({'user': rando.pk})
 
 
 @pytest.mark.django_db
 @pytest.mark.parametrize('ext_auth', [True, False])
-def test_credential_access_org_user(org_member, org_admin, ext_auth):
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_credential_access_org_user(org_member, org_admin, ext_auth, allow_user_owned):
     access = CredentialAccess(org_admin)
     with mock.patch('awx.main.access.settings') as settings_mock:
         settings_mock.MANAGE_ORGANIZATION_AUTH = ext_auth
-        assert access.can_add({'user': org_member.pk})
+        settings_mock.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
+        owners = (org_member.pk, org_admin.pk)
+        if allow_user_owned:
+            for owner_pk in owners:
+                assert access.can_add({'user': owner_pk})
+        else:
+            for owner_pk in owners:
+                with pytest.raises(PermissionDenied):
+                    access.can_add({'user': owner_pk})
 
 
 @pytest.mark.django_db

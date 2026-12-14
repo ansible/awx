@@ -1138,6 +1138,16 @@ class CredentialAccess(BaseAccess):
             user_obj = get_object_from_data('user', User, data)
             if not bool(self.user == user_obj or UserAccess(self.user).can_admin(user_obj, None, check_setting=False)):
                 return False
+            # Resolve the user before this check so a string user stays a 400 from get_object_from_data.
+            # Organization and team owners are handled below and are not affected.
+            if user_obj and not data.get('team', None) and not data.get('organization', None):
+                if not settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION:
+                    raise PermissionDenied(
+                        detail=_(
+                            'Creation of user-owned credentials is not allowed. A system administrator can change the '
+                            'ALLOW_USER_OWNED_CREDENTIAL_CREATION setting to restore the previous behavior.'
+                        )
+                    )
         if data and data.get('team', None):
             team_obj = get_object_from_data('team', Team, data)
             if not check_user_access(self.user, Team, 'change', team_obj, None):
@@ -1158,7 +1168,20 @@ class CredentialAccess(BaseAccess):
     def can_change(self, obj, data):
         if not obj:
             return False
-        return self.user in obj.admin_role and self.check_related('organization', Organization, data, obj=obj, role_field='credential_admin_role')
+        allowed = self.user in obj.admin_role and self.check_related('organization', Organization, data, obj=obj, role_field='credential_admin_role')
+        # Only a payload that clears an organization the credential already has. can_delete passes data=None.
+        if (
+            allowed
+            and obj.organization_id
+            and data
+            and 'organization' in data
+            and data.get('organization') is None
+            and not settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION
+        ):
+            raise PermissionDenied(
+                detail=_('Clearing the organization of a credential is not allowed while ALLOW_USER_OWNED_CREDENTIAL_CREATION is disabled.')
+            )
+        return allowed
 
     def can_delete(self, obj):
         # Unassociated credentials may be marked deleted by anyone, though we

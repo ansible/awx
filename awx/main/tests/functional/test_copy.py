@@ -277,6 +277,38 @@ def test_credential_copy(post, get, machine_credential, credentialtype_ssh, admi
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_org_admin_copies_organization_credential(post, org_credential, org_admin, allow_user_owned, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
+    copied_pk = post(
+        reverse('api:credential_copy', kwargs={'pk': org_credential.pk}),
+        {'name': 'copied org credential'},
+        org_admin,
+        expect=201,
+    ).data['id']
+    copied = type(org_credential).objects.get(pk=copied_pk)
+    assert copied.organization_id == org_credential.organization_id
+    assert copied.name == 'copied org credential'
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('allow_user_owned', [False, True])
+def test_user_owned_credential_copy(post, machine_credential, alice, admin, allow_user_owned, settings):
+    settings.ALLOW_USER_OWNED_CREDENTIAL_CREATION = allow_user_owned
+    machine_credential.admin_role.members.add(alice)
+    post(reverse('api:credential_copy', kwargs={'pk': machine_credential.pk}), {'name': 'owner copy'}, alice, expect=403)
+    copied_pk = post(
+        reverse('api:credential_copy', kwargs={'pk': machine_credential.pk}),
+        {'name': 'superuser copy'},
+        admin,
+        expect=201,
+    ).data['id']
+    copied = type(machine_credential).objects.get(pk=copied_pk)
+    assert copied.name == 'superuser copy'
+    assert copied.organization_id is None
+
+
+@pytest.mark.django_db
 def test_notification_template_copy(post, get, notification_template_with_encrypt, organization, alice):
     notification_template_with_encrypt.organization.auditor_role.members.add(alice)
     assert get(reverse('api:notification_template_copy', kwargs={'pk': notification_template_with_encrypt.pk}), alice, expect=200).data['can_copy'] is False
