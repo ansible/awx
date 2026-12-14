@@ -59,13 +59,13 @@ Changelog fragments
 -------------------
 
 Every consumer-visible API change is documented in a YAML fragment file
-in ``changelogs/fragments/``, named ``YYYYMMDD-<short-description>.yaml``.
+in ``api_changelog/fragments/``, named ``YYYYMMDD-<short-description>.yaml``.
 One fragment per consumer-visible change; unrelated changes in the same
 pull request use separate fragments.
 
 .. code-block:: yaml
 
-    # changelogs/fragments/20260915-remove-legacy-credential-field.yaml
+    # api_changelog/fragments/20260915-remove-legacy-credential-field.yaml
     title: "Remove legacy credential field from job template response"
     type:
       - removed

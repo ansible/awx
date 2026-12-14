@@ -34,11 +34,15 @@ on:
       - CI
     types:
       - completed
-permissions: read-all
+
 jobs:
   sonar-pr-analysis:
     name: SonarCloud PR Analysis
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read        # download CI artifacts
+      pull-requests: write # Sonar pull request decoration
     if: |
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'pull_request' &&
@@ -214,6 +218,9 @@ jobs:
   sonar-branch-analysis:
     name: SonarCloud Branch Analysis
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     if: |
       github.event_name == 'workflow_run' &&
       github.event.workflow_run.conclusion == 'success' &&
