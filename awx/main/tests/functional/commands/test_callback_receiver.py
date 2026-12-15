@@ -5,7 +5,6 @@ from uuid import uuid4
 
 import redis
 
-from django.db import IntegrityError as DjangoIntegrityError
 from django.test import TransactionTestCase
 from django.utils.timezone import now as tz_now
 
@@ -101,6 +100,45 @@ class TestCallbackBrokerWorker(TransactionTestCase):
         inventory_update = InventoryUpdate.objects.create(source='file', inventory_source=InventorySource.objects.create(source='file'))
         return dict(inventory_update=inventory_update, created=inventory_update.created)
 
+    def job_event_body(self, job, job_created, counter, uuid, event='runner_on_ok'):
+        """A plain dict exactly as a JobEvent body arrives off redis for perform_work()."""
+        return {
+            'job_id': job.id,
+            'job_created': job_created,
+            'counter': counter,
+            'uuid': uuid,
+            'event': event,
+            'created': tz_now(),
+            'stdout': f'line {counter}',
+            'start_line': counter - 1,
+            'end_line': counter,
+        }
+
+    def test_perform_work_saves_each_distinct_event_once_dropping_duplicates(self):
+        """End-to-end dedup through the real entry point. Several real event bodies -- including a
+        duplicate (same job_id + job_created + counter, different uuid) -- are fed to
+        perform_work(), a real FLUSH persists them, and the database must hold each distinct event
+        exactly once with the duplicate discarded. No save/bulk_create/IntegrityError mocking:
+        the (job, job_created, counter) unique index does the dedup, as it does in production."""
+        job = Job.objects.create(status='running')
+        job_created = tz_now()
+        worker = CallbackBrokerWorker()
+
+        uuid_first = str(uuid4())
+        # three distinct events plus a duplicate of counter=1 (same job_created, different uuid)
+        worker.perform_work(self.job_event_body(job, job_created, counter=1, uuid=uuid_first))
+        worker.perform_work(self.job_event_body(job, job_created, counter=2, uuid=str(uuid4())))
+        worker.perform_work(self.job_event_body(job, job_created, counter=3, uuid=str(uuid4())))
+        worker.perform_work(self.job_event_body(job, job_created, counter=1, uuid=str(uuid4())))  # duplicate
+
+        worker.perform_work({'event': 'FLUSH'})
+
+        saved = JobEvent.objects.filter(job=job)
+        assert saved.count() == 3, 'the duplicate event must not be saved a second time'
+        assert sorted(saved.values_list('counter', flat=True)) == [1, 2, 3]
+        assert JobEvent.objects.filter(uuid=uuid_first).count() == 1, 'first copy of counter=1 wins; the duplicate is dropped'
+        assert worker.buff.get(JobEvent, []) == [], 'the dropped duplicate must not linger in the buffer'
+
     def test_flush_with_valid_event(self):
         worker = CallbackBrokerWorker()
         events = [InventoryUpdateEvent(uuid=str(uuid4()), **self.event_create_kwargs())]
@@ -151,43 +189,30 @@ class TestCallbackBrokerWorker(TransactionTestCase):
         assert worker.buff.get(InventoryUpdateEvent, []) == []
         assert InventoryUpdateEvent.objects.filter(uuid=events[0].uuid).count() == 0  # sanity
 
-    def test_flush_ignores_duplicate_job_counter(self):
-        """Fix (AAP-96718): when two controllers stream the same receptor work unit, bulk_create
-        raises IntegrityError on the (job_id, counter, job_created) unique constraint. The worker
-        must silently discard the duplicate in the individual-save fallback, not keep it in the
-        buffer for retry."""
-        job = Job.objects.create(status='running')
-        created_ts = tz_now()
-
-        worker = CallbackBrokerWorker()
-        duplicate = JobEvent(job=job, counter=1, job_created=created_ts, uuid=str(uuid4()), created=created_ts)
-        worker.buff = {JobEvent: [duplicate]}
-
-        # Simulate the unique constraint firing on bulk_create and on individual save.
-        unique_error = DjangoIntegrityError('UNIQUE constraint failed: main_jobevent.job_id, main_jobevent.counter, main_jobevent.job_created')
-        with mock.patch.object(JobEvent.objects, 'bulk_create', side_effect=unique_error):
-            with mock.patch.object(duplicate, 'save', side_effect=unique_error):
-                worker.flush(force=True)
-
-        assert worker.buff.get(JobEvent, []) == [], "duplicate event must not remain in buffer"
-
     def test_flush_finishes_the_stats_wrapup_of_a_replayed_stats_event(self):
-        """A receiver that died after storing the stats event but before the wrapup never ran
-        it, so the replay hits the unique constraint and must complete the wrapup."""
+        """A receiver that died after storing the stats event but before the wrapup never ran it,
+        so when the adopting controller replays the same work unit the duplicate playbook_on_stats
+        hits the real (job, job_created, counter) unique index -- and that duplicate path must still
+        complete the wrapup. Driven through perform_work with the real index; only job_stats_wrapup
+        is observed."""
         job = Job.objects.create(status='running')
-        created_ts = tz_now()
+        job_created = tz_now()
 
         worker = CallbackBrokerWorker()
-        duplicate = JobEvent(job=job, counter=1, job_created=created_ts, uuid=str(uuid4()), created=created_ts, event='playbook_on_stats')
-        worker.buff = {JobEvent: [duplicate]}
+        # First pass: the stats event is stored normally (real wrapup runs here, unobserved).
+        worker.perform_work(self.job_event_body(job, job_created, counter=1, uuid=str(uuid4()), event='playbook_on_stats'))
+        worker.perform_work({'event': 'FLUSH'})
+        assert JobEvent.objects.filter(job=job, counter=1).count() == 1
 
-        unique_error = DjangoIntegrityError('UNIQUE constraint failed: main_jobevent.job_id, main_jobevent.counter, main_jobevent.job_created')
-        with mock.patch.object(JobEvent.objects, 'bulk_create', side_effect=unique_error):
-            with mock.patch.object(duplicate, 'save', side_effect=unique_error):
-                with mock.patch('awx.main.dispatch.worker.callback.job_stats_wrapup') as wrapup:
-                    worker.flush(force=True)
+        # Replay: the same work unit streamed again (same job_created + counter, new uuid). The
+        # duplicate collides on the unique index, and the receiver must re-run the wrapup for it.
+        worker.perform_work(self.job_event_body(job, job_created, counter=1, uuid=str(uuid4()), event='playbook_on_stats'))
+        with mock.patch('awx.main.dispatch.worker.callback.job_stats_wrapup') as wrapup:
+            worker.perform_work({'event': 'FLUSH'})
 
-        wrapup.assert_called_once_with(job.id, event=duplicate)
+        wrapup.assert_called_once()
+        assert wrapup.call_args.args[0] == job.id
+        assert JobEvent.objects.filter(job=job, counter=1).count() == 1, 'the replayed stats event must not be stored twice'
         assert worker.buff.get(JobEvent, []) == []
 
     def test_flush_with_empty_buffer(self):
