@@ -452,3 +452,35 @@ OTEL=true GRAFANA=true LOKI=true PROMETHEUS=true make docker-compose
 This will start the sidecar container `tools_otel_1` and configure AWX logging to send to it. The OpenTelemetry Collector is configured to export logs to Loki. Grafana is configured with Loki as a datasource. AWX logs can be viewed in Grafana.
 
 `http://localhost:3001` grafana
+
+## Running AWX on SQL Server (tech preview)
+
+The development environment can run the full AWX stack against SQL Server 2025
+instead of PostgreSQL (AAP-98734, technology preview).
+
+1. Edit `tools/docker-compose/inventory`:
+
+   ```
+   mssql_enabled=true
+   mssql_sa_password="YourStrong!Passw0rd"
+   ```
+
+2. Run `make docker-compose` as usual. The stack starts a SQL Server 2025
+   container (`mcr.microsoft.com/mssql/server:2025-latest`) with the required
+   case-sensitive collation (`Latin1_General_100_CS_AS`) — starting the
+   container accepts Microsoft's SQL Server EULA on your behalf — and renders
+   the DAB SQL Server backend (`ansible_base.backends.mssql`) into
+   `database.py`.
+
+3. Migrations run as part of the normal startup. The post-migrate receiver
+   provisions the dispatcherd Service Broker objects and enables
+   `READ_COMMITTED_SNAPSHOT` automatically; no manual steps are required.
+
+Notes and caveats:
+
+- The technology preview targets fresh installs; migrating an existing
+  PostgreSQL dataset to SQL Server is not supported.
+- Known limitations of the preview (documented on the series PRs): project
+  updates are not retained on SQL Server by `cleanup_jobs` until a
+  concurrency-safe implementation lands, some JSON filter shapes remain
+  PostgreSQL-only, and analytics table exports are skipped on SQL Server.

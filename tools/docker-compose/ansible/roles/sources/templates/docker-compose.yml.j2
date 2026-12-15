@@ -81,8 +81,13 @@ services:
       - "redis_socket_{{ container_postfix }}:/var/run/redis/:rw"
     privileged: true
     depends_on:
+{%- if mssql_enabled|bool %}
+      mssql:
+        condition: service_started
+{%- else %}
       postgres:
         condition: service_started
+{%- endif %}
       redis_{{ container_postfix }}:
         condition: service_started
 {% if editable_dependencies | length > 0 %}
@@ -176,6 +181,17 @@ services:
     depends_on:
       - prometheus
 {% endif %}
+{%- if mssql_enabled|bool %}
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2025-latest
+    container_name: tools_mssql_1
+    environment:
+      ACCEPT_EULA: Y
+      MSSQL_SA_PASSWORD: "{{ mssql_sa_password }}"
+      MSSQL_COLLATION: "{{ mssql_collation }}"
+    ports:
+      - "{{ mssql_port }}:1433"
+{%- else %}
   postgres:
     image: quay.io/sclorg/postgresql-15-c9s
     container_name: tools_postgres_1
@@ -202,6 +218,7 @@ services:
       - awx
     ports:
        - "${AWX_PG_PORT:-5441}:5432"
+{%- endif %}
 {% if enable_pgbouncer|bool %}
   pgbouncer:
     image: mirror.gcr.io/bitnami/pgbouncer:1.24.0

@@ -4,6 +4,16 @@ awx_image: 'ghcr.io/ansible/awx_devel'
 pg_port: 5432
 pg_username: 'awx'
 pg_database: 'awx'
+
+# SQL Server development environment (AAP-98734 tech preview).
+# Set mssql_enabled: true in tools/docker-compose/inventory to swap the
+# postgres service for a SQL Server 2025 container. The EULA is accepted on
+# your behalf when the container starts.
+mssql_enabled: false
+mssql_sa_password: 'YourStrong!Passw0rd'
+mssql_port: 1433
+mssql_collation: 'Latin1_General_100_CS_AS'
+mssql_database: 'awx'
 pg_tls: false
 control_plane_node_count: 1
 minikube_container_group: false

@@ -3,6 +3,10 @@ DATABASE_NAME={{ pg_database|quote }}
 DATABASE_HOST={{ pg_hostname|default('postgres')|quote }}
 DATABASE_PORT={{ pg_port|default('5432')|quote }}
 DATABASE_PASSWORD={{ pg_password|default('awxpass')|quote }}
+{%- if mssql_enabled|bool %}
+DATABASE_PASSWORD={{ mssql_sa_password|quote }}
+MSSQL_SA_PASSWORD={{ mssql_sa_password|quote }}
+{%- endif %}
 {% if pg_admin_password is defined %}
 DATABASE_ADMIN_PASSWORD={{ pg_admin_password|quote }}
 {% endif %}
