@@ -81,6 +81,9 @@ def test_cross_org_jt_access_list(get, user, admin):
     org1_admin_entry = [r for r in result.data['results'] if r['id'] == org1_admin.id]
     assert len(org1_admin_entry) == 1
 
+    # org2_admin has no relationship to this JT, so must not appear in its access list
+    assert not [r for r in result.data['results'] if r['id'] == org2_admin.id]
+
 
 @pytest.mark.django_db
 def test_cross_org_jt_object_roles(get, user, admin):
