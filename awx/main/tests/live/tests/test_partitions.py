@@ -37,19 +37,27 @@ def _indexdef(index_name):
     return row[0] if row else None
 
 
+# The non-unique counter index each table carried before migration 0215 replaced it.
+OLD_COUNTER_INDEXES = {
+    'main_jobevent': 'main_jobeve_job_id_51c382_idx',
+    'main_projectupdateevent': 'main_projec_project_69559a_idx',
+    'main_inventoryupdateevent': 'main_invent_invento_364dcb_idx',
+    'main_adhoccommandevent': 'main_adhocc_ad_hoc__a57777_idx',
+    'main_systemjobevent': 'main_system_system__73537a_idx',
+}
+
+
 @pytest.mark.parametrize('event_class', EVENT_CLASSES)
-def test_only_job_event_table_has_a_unique_counter_index_for_new_partitions(event_class):
-    """Only JobEvent has a unique counter index ON ONLY the parent, inherited by new partitions;
-    partitions that already existed are left alone."""
+def test_every_event_table_has_a_unique_counter_index_for_new_partitions(event_class):
+    """Every partitioned event table has a unique counter index ON ONLY the parent, inherited by
+    new partitions, and the old non-unique counter index is gone; partitions that already existed
+    are left alone."""
     table = event_class._meta.db_table
     indexdef = _indexdef(f'{table}_counter_uniq')
-    if event_class is not JobEvent:
-        assert indexdef is None, f'{table} should not have a unique counter index'
-        return
     assert indexdef is not None, f'{table} has no unique counter index'
     assert indexdef.startswith(f'CREATE UNIQUE INDEX {table}_counter_uniq ON ONLY public.{table} ')
     assert indexdef.endswith(f'({event_class.JOB_REFERENCE}, job_created, counter)')
-    assert _indexdef('main_jobeve_job_id_51c382_idx') is None
+    assert _indexdef(OLD_COUNTER_INDEXES[table]) is None, f'{table} still has its old non-unique counter index'
 
 
 def test_a_new_partition_rejects_a_duplicate_event():
