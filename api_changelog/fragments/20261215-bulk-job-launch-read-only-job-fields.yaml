@@ -2,7 +2,7 @@
 title: Bulk job launch no longer accepts job and workflow_job on job entries
 type:
   - changed
-breaking: false
+breaking: true
 summary: >-
   The `job` and `workflow_job` fields on each entry of the `jobs` list in a
   `POST /api/v2/bulk/job_launch/` request are now read-only. Before this update,
@@ -11,3 +11,11 @@ summary: >-
   now ignored and the request is otherwise processed as before.
 endpoint:
   - "/api/v2/bulk/job_launch/"
+migration: >-
+  Remove `job` and `workflow_job` from the entries of the `jobs` list in
+  `POST /api/v2/bulk/job_launch/` requests. No replacement is needed: the server
+  sets `workflow_job` to the workflow job that the bulk launch creates, and sets
+  `job` when the node runs. Requests that still send these fields succeed and
+  the values are ignored. To find the job behind each node, read
+  `/api/v2/workflow_jobs/{id}/workflow_nodes/` for the workflow job returned by
+  the launch.
