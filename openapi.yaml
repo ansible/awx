@@ -21377,8 +21377,6 @@ paths:
       description: List of available debug urls
       tags:
       - api
-      security:
-      - {}
       responses:
         '200':
           description: No response body
@@ -21388,8 +21386,6 @@ paths:
       operationId: api_debug_dependency_manager_retrieve
       tags:
       - api
-      security:
-      - {}
       responses:
         '200':
           description: No response body
@@ -21399,8 +21395,6 @@ paths:
       operationId: api_debug_task_manager_retrieve
       tags:
       - api
-      security:
-      - {}
       responses:
         '200':
           description: No response body
@@ -21410,8 +21404,6 @@ paths:
       operationId: api_debug_workflow_manager_retrieve
       tags:
       - api
-      security:
-      - {}
       responses:
         '200':
           description: No response body
@@ -24835,10 +24827,10 @@ components:
           nullable: true
         job:
           type: integer
-          nullable: true
+          readOnly: true
         workflow_job:
           type: integer
-          nullable: true
+          readOnly: true
         unified_job_template:
           type: integer
           minimum: 1
@@ -24974,12 +24966,6 @@ components:
           minimum: 0
           nullable: true
         timeout:
-          type: integer
-          nullable: true
-        job:
-          type: integer
-          nullable: true
-        workflow_job:
           type: integer
           nullable: true
         unified_job_template:
