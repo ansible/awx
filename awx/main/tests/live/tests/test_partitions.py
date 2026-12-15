@@ -71,3 +71,52 @@ def test_a_new_partition_rejects_a_duplicate_event():
             JobEvent.objects.create(uuid=str(uuid4()), **fields)
         assert _is_unique_constraint_violation(raised.value)  # the callback receiver drops it as already stored
         transaction.set_rollback(True)  # leave no partition or rows behind in the dev database
+
+
+def test_backfill_converges_a_pre_migration_partition():
+    """Reproduce the real pre-0215 state and converge it with the backfill.
+
+    A pre-0215 partition is one that was attached before the parent's ``ON ONLY`` unique index
+    existed, so it never got that index and can hold the duplicate ``(fk, job_created, counter)``
+    rows the index is meant to prevent. That exact timeline is reproduced here on a dedicated
+    partitioned table (the real ``main_*event`` parents share one unique index, which cannot be
+    dropped per-partition, so manipulating them would disturb other partitions). The backfill then
+    purges the duplicates, builds the unique index ``CONCURRENTLY``, and attaches it to the parent
+    so the partition refuses a replayed event -- the same code path the command runs in production.
+    """
+    from awx.main.management.commands.backfill_event_counter_uniq import backfill_partition, _partition_has_uniq
+
+    parent = 'backfill_test_event'
+    partition = f'{parent}_20310201_05'
+    parent_uniq = f'{parent}_counter_uniq'
+    ts = '2031-02-01 05:30+00'
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(f'DROP TABLE IF EXISTS {parent} CASCADE')
+            cursor.execute(
+                f'CREATE TABLE {parent} (job_id integer NOT NULL, job_created timestamptz NOT NULL, counter integer NOT NULL) PARTITION BY RANGE (job_created)'
+            )
+            # Attach the partition BEFORE any unique index exists -- the pre-0215 timeline.
+            cursor.execute(f'CREATE TABLE {partition} (LIKE {parent} INCLUDING DEFAULTS INCLUDING CONSTRAINTS)')
+            cursor.execute(f"ALTER TABLE {parent} ATTACH PARTITION {partition} FOR VALUES FROM ('2031-02-01 05:00+00') TO ('2031-02-01 06:00+00')")
+            # Duplicate + distinct rows, accepted because there is no unique index yet.
+            cursor.execute(f"INSERT INTO {partition} (job_id, job_created, counter) VALUES (1, '{ts}', 7), (1, '{ts}', 7), (1, '{ts}', 8)")
+            # Parent gets the ON ONLY unique index; the existing partition is skipped, as in 0215.
+            cursor.execute(f'CREATE UNIQUE INDEX {parent_uniq} ON ONLY {parent} (job_id, job_created, counter)')
+            assert not _partition_has_uniq(cursor, parent_uniq, partition)
+
+            # Backfill: purge duplicates, build CONCURRENTLY, attach to the parent.
+            removed = backfill_partition(cursor, parent, 'job_id', partition)
+            assert removed == 1  # exactly the one duplicate row
+            assert _partition_has_uniq(cursor, parent_uniq, partition)
+
+            cursor.execute(f'SELECT count(*) FROM {partition}')
+            assert cursor.fetchone()[0] == 2  # one row per counter survives
+
+        # The partition now rejects a replayed event through the attached unique index.
+        with pytest.raises(IntegrityError), transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute(f"INSERT INTO {partition} (job_id, job_created, counter) VALUES (1, '{ts}', 7)")
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute(f'DROP TABLE IF EXISTS {parent} CASCADE')
