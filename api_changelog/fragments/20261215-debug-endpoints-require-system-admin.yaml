@@ -1,0 +1,15 @@
+---
+title: Debug endpoints are restricted to system administrators
+type:
+  - changed
+breaking: false
+summary: >-
+  The `/api/debug/` endpoints no longer allow unauthenticated access and now
+  require a system administrator. The debug routes are also registered only
+  when the `DEBUG` setting is enabled, so they are not available in production
+  configurations.
+endpoint:
+  - "/api/debug/"
+  - "/api/debug/dependency_manager/"
+  - "/api/debug/task_manager/"
+  - "/api/debug/workflow_manager/"

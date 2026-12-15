@@ -1,0 +1,13 @@
+---
+title: Bulk job launch no longer accepts job and workflow_job on job entries
+type:
+  - changed
+breaking: false
+summary: >-
+  The `job` and `workflow_job` fields on each entry of the `jobs` list in a
+  `POST /api/v2/bulk/job_launch/` request are now read-only. Before this update,
+  a client could supply arbitrary foreign-key values for these fields on the
+  workflow nodes created by a bulk launch. Values supplied for these fields are
+  now ignored and the request is otherwise processed as before.
+endpoint:
+  - "/api/v2/bulk/job_launch/"
