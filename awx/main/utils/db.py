@@ -54,6 +54,10 @@ def db_requirement_violations() -> Optional[str]:
             return f"At a minimum, postgres version {MIN_PG_VERSION} is required, found {major_version}\n"
 
         return None
+    elif connection.vendor == 'microsoft':
+        # SQL Server tech preview (AAP-98734): DAB's connection-time
+        # collation check is the mssql equivalent of the PG version floor.
+        return None
     else:
         if MODE == 'production':
             return f"Running server with '{connection.vendor}' type database is not supported\n"
