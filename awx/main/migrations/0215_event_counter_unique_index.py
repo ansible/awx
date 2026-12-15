@@ -26,8 +26,10 @@ Per table, the operations are:
     so event lookups stay indexed; the db-aware variant is a no-op on SQLite, where earlier
     table rewrites already dropped it.
 
-SQLite executes no SQL. SQL Server is a deliberate no-op as well; enforcing uniqueness there is
-deferred to AAP-105956.
+SQLite shares the same CREATE UNIQUE INDEX template, minus the ONLY keyword: it has no
+partitions, so a plain unique index on the table is correct (and ON ONLY would be a syntax
+error there). SQL Server is a deliberate no-op; enforcing uniqueness there is deferred to
+AAP-105956.
 
 Django autodetects each change as RemoveIndex then AddConstraint; its PostgreSQL CREATE differs
 from ours only by ONLY, and its reverse drops the unique index and recreates the non-unique one.
@@ -48,6 +50,13 @@ EVENT_TABLES = (
     ('main_systemjobevent', 'system_job_id', 'main_system_system__73537a_idx'),
 )
 
+# One shared DDL template for both engines. Only the ``only`` slot differs: PostgreSQL passes
+# ``'ONLY '`` so the unique index is created on just the partitioned parent (ON ONLY), while
+# SQLite -- which has no partitions and does not understand ON ONLY -- passes ``''`` to create a
+# plain unique index on the table.
+CREATE_INDEX = 'CREATE UNIQUE INDEX "{uniq}" ON {only}"{table}" ("{fk}", "job_created", "counter")'
+DROP_INDEX = 'DROP INDEX IF EXISTS "{uniq}"'
+
 
 def _table_operations(table, fk_column, old_index):
     model_name = table.removeprefix('main_')
@@ -57,10 +66,10 @@ def _table_operations(table, fk_column, old_index):
         migrations.SeparateDatabaseAndState(
             database_operations=[
                 dbawaremigrations.RunSQL(
-                    sql=f'CREATE UNIQUE INDEX "{uniq_name}" ON ONLY "{table}" ("{fk_column}", "job_created", "counter")',
-                    reverse_sql=f'DROP INDEX IF EXISTS "{uniq_name}"',
-                    sqlite_sql=dbawaremigrations.RunSQL.noop,
-                    sqlite_reverse_sql=dbawaremigrations.RunSQL.noop,
+                    sql=CREATE_INDEX.format(uniq=uniq_name, only='ONLY ', table=table, fk=fk_column),
+                    reverse_sql=DROP_INDEX.format(uniq=uniq_name),
+                    sqlite_sql=CREATE_INDEX.format(uniq=uniq_name, only='', table=table, fk=fk_column),
+                    sqlite_reverse_sql=DROP_INDEX.format(uniq=uniq_name),
                 ),
             ],
             state_operations=[
