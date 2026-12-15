@@ -68,3 +68,20 @@ def test_merge_application_name():
     result = merge_application_name(settings)["DATABASES__default__OPTIONS__application_name"]
     assert result.startswith("awx-")
     assert "test-cluster" in result
+
+
+def test_merge_application_name_mssql_maps_to_odbc_app():
+    """On the microsoft vendor the application name rides the ODBC connection
+    string (APP= via extra_params), never a bare psycopg kwarg that
+    mssql-django would pass through to the connect call and fail on."""
+    from awx.settings.functions import merge_application_name
+
+    settings = {
+        "DATABASES__default__ENGINE": "ansible_base.backends.mssql",
+        "CLUSTER_HOST_ID": "test-cluster-host-id",
+    }
+    result = merge_application_name(settings)
+    assert "DATABASES__default__OPTIONS__application_name" not in result
+    extra = result["DATABASES__default__OPTIONS__extra_params"]
+    assert "APP=awx-" in extra
+    assert "test-cluster" in extra
