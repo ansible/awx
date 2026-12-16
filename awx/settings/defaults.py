@@ -212,10 +212,6 @@ MAX_EVENT_RES_DATA = 700000
 EVENT_STDOUT_MAX_BYTES_DISPLAY = 1024
 MAX_WEBSOCKET_EVENT_RATE = 30
 
-# The amount of time before a stdout file is expired and removed locally
-# Note that this can be recreated if the stdout is downloaded
-LOCAL_STDOUT_EXPIRE_TIME = 2592000
-
 # The number of processes spawned by the callback receiver to process job
 # events into the database
 JOB_EVENT_WORKERS = 4
@@ -1134,9 +1130,6 @@ ANSIBLE_BASE_ROLE_PRECREATE = {}
 
 # Name for auto-created roles that give users permissions to what they create
 ANSIBLE_BASE_ROLE_CREATOR_NAME = '{cls.__name__} Creator'
-
-# Use the new Gateway RBAC system for evaluations? You should. We will remove the old system soon.
-ANSIBLE_BASE_ROLE_SYSTEM_ACTIVATED = True
 
 # Permissions a user will get when creating a new item
 ANSIBLE_BASE_CREATOR_DEFAULTS = ['change', 'delete', 'execute', 'use', 'adhoc', 'approve', 'update', 'view']
