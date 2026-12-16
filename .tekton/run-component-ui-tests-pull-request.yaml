@@ -101,14 +101,14 @@ spec:
     - name: gateway-proxy-preflight
       value: "true"
 
-    # Keep catalog tasks at plls9's revision; regenerating overlays must not silently
-    # change the deploy runner while we are validating the Gateway-only source fix.
+    # Resolve catalog tasks from the validated pipeline commit. This includes the
+    # bounded EC2/Kind provisioning task and current deploy runner.
     - name: git-resolver-org
       value: ansible-automation-platform             # <<< SET: same as pipelineRef org
     - name: git-resolver-repo
       value: aap-konflux-pipelines
     - name: git-resolver-revision
-      value: "86c27eeef77aa110a7af69968995d06013976a58"
+      value: "da682572603fa0e7f81527e1dd9758f193169d49"
     - name: git-resolver-token-secret
       value: github-aap-pde-ci-bot-credentials-ansible-automation-platform   # AAP-org bot (reads internal aap-konflux-pipelines)
     - name: git-resolver-token-key
