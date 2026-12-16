@@ -1208,11 +1208,17 @@ class UnifiedJob(
             if total > max_supported:
                 raise StdoutMaxBytesExceeded(total, max_supported)
 
+        # PostgreSQL keeps its proprietary COPY TO STDOUT read: it emits one
+        # wire-escaped value per row with the row delimiter between rows, and
+        # _copy_event_stdout_to_fd preserves that byte-for-byte (unescaping
+        # inline) so downloads stay identical to the historical output.
         if connection.vendor == 'postgresql':
-            # Write to file using the traditional postgresql proprietary COPY function
             self._copy_event_stdout_to_fd(fd)
         else:
-            # MS SQL Server (and other) DBs do not support COPY, stream content
+            # SQL Server (and SQLite) have no COPY; _stream_event_stdout_to_fd
+            # reads the same rows in start_line order through the ORM and
+            # restores the row delimiter each event's recorded line span says
+            # Runner stripped.
             self._stream_event_stdout_to_fd(fd)
 
     def _copy_event_stdout_to_fd(self, fd):
