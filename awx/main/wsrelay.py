@@ -15,6 +15,7 @@ from channels.layers import get_channel_layer
 
 from django.conf import settings
 from django.apps import apps
+from django.db import connections
 
 import psycopg
 
@@ -31,9 +32,11 @@ HEARTBEAT_CHANNEL = "web_ws_heartbeat"
 
 
 def _is_mssql() -> bool:
-    from awx.main.dispatch.config import MSSQL_ENGINE
+    # DAB's vendor detection; kept behind a local name so tests can patch
+    # the wsrelay branch choice without touching the default connection.
+    from ansible_base.lib.mssql.vendor import is_mssql
 
-    return settings.DATABASES["default"]["ENGINE"] == MSSQL_ENGINE
+    return is_mssql(connections["default"])
 
 
 def publish_ws_heartbeat(payload: str, *, new_connection: bool = False) -> None:
