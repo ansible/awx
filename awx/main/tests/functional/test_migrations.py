@@ -13,13 +13,15 @@ from django.db.migrations.loader import MigrationLoader
 from django.utils.timezone import now
 
 
-@pytest.mark.django_db
-def test_migrations(migrator):
-    if connection.vendor == 'postgresql':
-        # django-test-migrations only drops managed model tables. The legacy
-        # event tables are represented by proxies, so their indexes survive
-        # the reset and collide with indexes created by the early migrations.
-        # Drop them (and their sequence dependencies) before resetting.
+@pytest.fixture(autouse=True)
+def legacy_event_tables(transactional_db):
+    # Run before the migrator fixture, and clean up after its reset but before
+    # transactional_db flushes. Proxy tables are omitted from both the
+    # migrator's table drops and Django's flush: their indexes collide during
+    # replay, and their foreign keys prevent PostgreSQL from flushing afterward.
+    def drop_tables():
+        if connection.vendor != 'postgresql':
+            return
         with connection.cursor() as cursor:
             for table in (
                 '_unpartitioned_main_jobevent',
@@ -30,6 +32,13 @@ def test_migrations(migrator):
             ):
                 cursor.execute(f'DROP TABLE IF EXISTS {connection.ops.quote_name(table)} CASCADE')
 
+    drop_tables()
+    yield
+    drop_tables()
+
+
+@pytest.mark.django_db
+def test_migrations(migrator):
     # Reset once, then only move forward. New regression cases should insert their
     # data before the relevant checkpoint and assert against its historical models.
     migrator.apply_initial_migration(('main', None))
