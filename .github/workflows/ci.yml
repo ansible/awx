@@ -67,6 +67,10 @@ jobs:
             command: /start_tests.sh test_coverage
             coverage-upload-name: ""
           - name: api-migrations
+            command: /start_tests.sh test_migrations MIGRATION_TEST_SETTINGS=awx.main.tests.postgres_settings
+            docker-args: --network host
+            coverage-upload-name: ""
+          - name: api-migrations-sqlite
             command: /start_tests.sh test_migrations
             coverage-upload-name: ""
           - name: api-lint
@@ -75,6 +79,21 @@ jobs:
           - name: awx-collection
             command: /start_tests.sh test_collection_all
             coverage-upload-name: "awx-collection"
+
+    services:
+      postgres:
+        image: ${{ matrix.tests.name == 'api-migrations' && 'postgres:15' || '' }}
+        env:
+          POSTGRES_USER: awx
+          POSTGRES_PASSWORD: awx
+          POSTGRES_DB: awx_migrations
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U awx -d awx_migrations"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
 
     steps:
       - uses: actions/checkout@v4
@@ -90,7 +109,7 @@ jobs:
       - name: Run check ${{ matrix.tests.name }}
         id: make-run
         run: >-
-          AWX_DOCKER_ARGS='-e GITHUB_ACTIONS -e GITHUB_OUTPUT -v "${GITHUB_OUTPUT}:${GITHUB_OUTPUT}:rw,Z"'
+          AWX_DOCKER_ARGS='${{ matrix.tests.docker-args }} -e GITHUB_ACTIONS -e GITHUB_OUTPUT -v "${GITHUB_OUTPUT}:${GITHUB_OUTPUT}:rw,Z"'
           AWX_DOCKER_CMD='${{ matrix.tests.command }}'
           make docker-runner
 
