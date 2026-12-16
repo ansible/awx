@@ -226,7 +226,7 @@ def test_copy_path_preserves_wire_semantics_partitioned():
 
     fd = io.StringIO()
     with mock.patch.object(connection, 'vendor', 'postgresql'), mock.patch.object(connection, 'cursor', cursor_factory):
-        job._stream_event_stdout_to_fd(fd)
+        job._copy_event_stdout_to_fd(fd)
 
     assert fd.getvalue() == 'one\ntwo\nthree\n'
     assert len(recorded_sql) == 1
@@ -252,7 +252,7 @@ def test_copy_path_unpartitioned_omits_job_created():
         mock.patch.object(type(job), 'has_unpartitioned_events', new_callable=mock.PropertyMock, return_value=True),
         mock.patch.object(connection, 'cursor', cursor_factory),
     ):
-        job._stream_event_stdout_to_fd(fd)
+        job._copy_event_stdout_to_fd(fd)
 
     assert fd.getvalue() == 'legacy row\n'
     rendered = recorded_sql[0].as_string(None)  # no psycopg conn: default encoding
@@ -302,3 +302,29 @@ def test_legacy_read_on_postgres_always_raises():
     ):
         with pytest.raises(_PE):
             job.result_stdout
+
+
+@pytest.mark.django_db
+def test_max_bytes_guard_counts_trailing_whitespace():
+    """The display-path size guard must match PostgreSQL's semantics on every
+    backend: T-SQL's LEN excludes trailing spaces, so a naive Length()
+    undercounts and lets oversized padded stdout through. The sentinel form
+    (append a character, subtract one per row) makes the count exact."""
+    import django.conf
+
+    from django.db import connection
+
+    with mock.patch.object(django.conf.settings, 'STDOUT_MAX_BYTES_DISPLAY', 25):
+        job = make_job_with_events([(0, 'x' * 10 + ' ' * 20)])  # 30 chars
+
+        # the guard's own aggregate, same expression as _write_stdout
+        from django.db.models import Sum
+        from django.db.models.functions import Concat, Length
+        from django.db.models import Value
+
+        total = job.get_event_queryset().exclude(stdout='').aggregate(total=Sum(Length(Concat('stdout', Value('.'))) - Value(1)))['total'] or 0
+        assert total == 30, f"vendor={connection.vendor}: guard undercounts trailing spaces"
+
+        # and end-to-end: 30 chars over a 25 limit must raise on any backend
+        with pytest.raises(StdoutMaxBytesExceeded):
+            job.result_stdout_raw_handle()  # display path enforces the limit

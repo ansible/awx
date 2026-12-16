@@ -23,7 +23,7 @@ from django.db import models, connection, transaction
 from psycopg import sql
 from django.db.models.constraints import UniqueConstraint
 from django.db.utils import ProgrammingError
-from django.db.models.functions import Length
+from django.db.models.functions import Concat, Length
 from django.core.exceptions import NON_FIELD_ERRORS
 from django.utils.translation import gettext_lazy as _
 from django.utils.timezone import now
@@ -1194,27 +1194,26 @@ class UnifiedJob(
             # detect the length of all stdout for this UnifiedJob, and
             # if it exceeds settings.STDOUT_MAX_BYTES_DISPLAY bytes,
             # don't bother actually fetching the data
-            total = self.get_event_queryset().aggregate(total=models.Sum(Length('stdout')))['total'] or 0
+            # The sentinel form makes the count match PostgreSQL on every
+            # backend: T-SQL's LEN excludes trailing spaces, so a bare
+            # Length() undercounts padded values and lets oversized stdout
+            # through the display limit. Appending one character makes the
+            # trailing spaces interior (LEN counts them); subtracting one per
+            # row restores the exact total. Only char-32 spaces are trimmed
+            # by LEN — tabs and newlines count normally, so one sentinel
+            # character is sufficient.
+            from django.db.models import Value
+
+            total = self.get_event_queryset().exclude(stdout='').aggregate(total=models.Sum(Length(Concat('stdout', Value('.'))) - Value(1)))['total'] or 0
             if total > max_supported:
                 raise StdoutMaxBytesExceeded(total, max_supported)
 
-        self._stream_event_stdout_to_fd(fd)
-
-    def _stream_event_stdout_to_fd(self, fd):
-        """Write non-empty events in line order."""
         if connection.vendor == 'postgresql':
+            # Write to file using the traditional postgresql proprietary COPY function
             self._copy_event_stdout_to_fd(fd)
-            return
-
-        # Runner strips trailing CR/LF. Restore the row boundary that COPY
-        # supplies, using the recorded line span, without doubling a
-        # terminator already present in the data.
-        rows = self.get_event_queryset().exclude(stdout='').order_by('start_line').values_list('stdout', 'start_line', 'end_line')
-        for stdout, start_line, end_line in rows.iterator(chunk_size=10000):
-            stdout = stdout.replace('\r\n', '\n').replace('\\r\\n', '\n')
-            fd.write(stdout)
-            if end_line - start_line > stdout.count('\n'):
-                fd.write('\n')
+        else:
+            # MS SQL Server (and other) DBs do not support COPY, stream content
+            self._stream_event_stdout_to_fd(fd)
 
     def _copy_event_stdout_to_fd(self, fd):
         """Preserve PostgreSQL COPY's row delimiters and text escaping."""
@@ -1235,6 +1234,19 @@ class UnifiedJob(
             # inline for both display and downloads, as the old sed pass did.
             while data := copy.read():
                 fd.write(smart_str(bytes(data)).replace('\\r\\n', '\n'))
+
+    def _stream_event_stdout_to_fd(self, fd):
+        """Write non-empty events in line order."""
+
+        # Runner strips trailing CR/LF. Restore the row boundary that COPY
+        # supplies, using the recorded line span, without doubling a
+        # terminator already present in the data.
+        rows = self.get_event_queryset().exclude(stdout='').order_by('start_line').values_list('stdout', 'start_line', 'end_line')
+        for stdout, start_line, end_line in rows.iterator(chunk_size=10000):
+            stdout = stdout.replace('\r\n', '\n').replace('\\r\\n', '\n')
+            fd.write(stdout)
+            if end_line - start_line > stdout.count('\n'):
+                fd.write('\n')
 
     def _fix_double_escapes(self, content):
         """Collapse escape sequences for human-readable output."""
