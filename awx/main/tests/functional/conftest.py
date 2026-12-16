@@ -700,7 +700,7 @@ def _request(verb):
             response.render()
         __SWAGGER_REQUESTS__.setdefault(request.path, {})[(request.method.lower(), response.status_code)] = (
             response.get('Content-Type', None),
-            response.content,
+            None if response.streaming else response.content,
             kwargs.get('data'),
         )
         return response
