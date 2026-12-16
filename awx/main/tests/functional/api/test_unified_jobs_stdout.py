@@ -377,7 +377,10 @@ def test_download_handle_is_unnamed_and_rewound(sqlite_copy, settings, tmp_path,
         expected = 'LEGACY\rSTDOUT!\r\n'
     else:
         JobEvent(job=job, stdout='50%\r100%\r\nsecond line\n', start_line=0).save()
-        expected = '50%\r100%\r\nsecond line\n'
+        # A real CRLF pair arrives wire-escaped from COPY and normalizes to a
+        # single newline (the same inline replace the portable path performs);
+        # a bare \r progress cursor passes through untranslated in both paths.
+        expected = '50%\r100%\nsecond line\n'
 
     with job.result_stdout_raw_handle(enforce_max_bytes=False) as fd:
         assert os.listdir(tmp_path) == []
