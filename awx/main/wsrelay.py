@@ -22,6 +22,7 @@ from awx.main.analytics.broadcast_websocket import (
     RelayWebsocketStats,
     RelayWebsocketStatsManager,
 )
+from ansible_base.lib.mssql.notify import get_sql_server_notify_conn_string
 from awx.main.dispatch import pg_bus_conn
 
 logger = logging.getLogger('awx.main.wsrelay')
@@ -56,7 +57,9 @@ def publish_ws_heartbeat(payload: str, *, new_connection: bool = False) -> None:
     attached listener, and benign for a repeating beacon.
     """
     if _is_mssql():
-        from ansible_base.lib.mssql.notify import get_sql_server_notify_conn_string
+        # Broker stays function-local (unlike the DAB helper above, which is
+        # dependency-free and imported at module scope): this module imports
+        # pyodbc/aioodbc, which PG-only environments do not install.
         from dispatcherd.brokers.sqlserver import Broker
 
         broker = Broker({"connection_string": get_sql_server_notify_conn_string()})
@@ -418,7 +421,8 @@ class WebSocketRelayManager(object):
         self.stats_mgr.start()
 
         if _is_mssql():
-            from ansible_base.lib.mssql.notify import get_sql_server_notify_conn_string
+            # function-local: dispatcherd's sqlserver module imports
+            # pyodbc/aioodbc, which PG-only environments do not install.
             from dispatcherd.brokers.sqlserver import Broker
 
             broker = Broker(

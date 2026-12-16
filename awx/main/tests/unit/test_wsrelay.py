@@ -10,6 +10,9 @@ from unittest import mock
 import pytest
 
 from awx.main.wsrelay import HEARTBEAT_CHANNEL, WebSocketRelayManager
+from awx.main.wsrelay import publish_ws_heartbeat
+from awx.main.management.commands.run_ws_heartbeat import Command
+from awx.main.management.commands import run_ws_heartbeat as cmd_module
 
 
 def make_manager(local_hostname="local-host"):
@@ -197,7 +200,6 @@ def test_publish_pg_keeps_notifier():
     the default rides Django's persistent connection (pg_bus_conn's own
     default, and what the old beacon loop used every beat); the kwarg
     exists for parity with pg_bus_conn."""
-    from awx.main.wsrelay import publish_ws_heartbeat
 
     with mock.patch("awx.main.wsrelay._is_mssql", return_value=False), mock.patch("awx.main.wsrelay.pg_bus_conn") as factory:
         conn = mock.MagicMock()
@@ -224,14 +226,11 @@ def _stub_broker_module():
 def test_publish_mssql_broadcasts_and_closes():
     """On SQL Server each beacon rides a short-lived publish-only broker;
     an empty recipient list (wsrelay restart window) is not an error."""
-    import sys
-
-    from awx.main.wsrelay import publish_ws_heartbeat
 
     module = _stub_broker_module()
     with (
         mock.patch("awx.main.wsrelay._is_mssql", return_value=True),
-        mock.patch("ansible_base.lib.mssql.notify.get_sql_server_notify_conn_string", return_value="Server=x;Database=y"),
+        mock.patch("awx.main.wsrelay.get_sql_server_notify_conn_string", return_value="Server=x;Database=y"),
         mock.patch.dict(sys.modules, {"dispatcherd.brokers.sqlserver": module}),
     ):
         broker = module.Broker.return_value
@@ -245,14 +244,11 @@ def test_publish_mssql_broadcasts_and_closes():
 
 
 def test_publish_mssql_close_on_broadcast_error():
-    import sys
-
-    from awx.main.wsrelay import publish_ws_heartbeat
 
     module = _stub_broker_module()
     with (
         mock.patch("awx.main.wsrelay._is_mssql", return_value=True),
-        mock.patch("ansible_base.lib.mssql.notify.get_sql_server_notify_conn_string", return_value="Server=x;Database=y"),
+        mock.patch("awx.main.wsrelay.get_sql_server_notify_conn_string", return_value="Server=x;Database=y"),
         mock.patch.dict(sys.modules, {"dispatcherd.brokers.sqlserver": module}),
     ):
         broker = module.Broker.return_value
@@ -282,7 +278,7 @@ async def test_run_mssql_branch_wires_and_returns_gracefully_on_sigterm():
     with (
         mock.patch("awx.main.wsrelay._is_mssql", return_value=True),
         mock.patch("awx.main.wsrelay.RelayWebsocketStatsManager"),
-        mock.patch("ansible_base.lib.mssql.notify.get_sql_server_notify_conn_string", return_value="Server=x;Database=y"),
+        mock.patch("awx.main.wsrelay.get_sql_server_notify_conn_string", return_value="Server=x;Database=y"),
         mock.patch.dict(sys.modules, {"dispatcherd.brokers.sqlserver": module}),
         mock.patch("django.conf.settings.BROADCAST_WEBSOCKET_NEW_INSTANCE_POLL_RATE_SECONDS", 0.01),
     ):
@@ -326,7 +322,6 @@ async def test_run_mssql_branch_wires_and_returns_gracefully_on_sigterm():
 
 
 def test_run_ws_heartbeat_payload_shape():
-    from awx.main.management.commands.run_ws_heartbeat import Command
 
     with mock.patch("django.conf.settings.CLUSTER_HOST_ID", "web-node-a"):
         payload = json.loads(Command().construct_payload())
@@ -336,7 +331,6 @@ def test_run_ws_heartbeat_payload_shape():
 
 
 def test_run_ws_heartbeat_sigterm_publishes_offline_and_exits():
-    from awx.main.management.commands.run_ws_heartbeat import Command
 
     with (
         mock.patch("awx.main.management.commands.run_ws_heartbeat.publish_ws_heartbeat") as publish,
@@ -351,7 +345,6 @@ def test_run_ws_heartbeat_sigterm_publishes_offline_and_exits():
 
 
 def test_run_ws_heartbeat_loop_publishes_online_each_cycle():
-    from awx.main.management.commands.run_ws_heartbeat import Command
 
     class EvalErr(Exception):
         pass
@@ -428,8 +421,6 @@ async def test_on_ws_heartbeat_pg_loop_filters_and_delegates():
 
 
 def test_run_ws_heartbeat_handle_registers_signals_and_starts_loop():
-    from awx.main.management.commands import run_ws_heartbeat as cmd_module
-    from awx.main.management.commands.run_ws_heartbeat import Command
 
     with mock.patch.object(cmd_module, "signal") as sig, mock.patch.object(Command, "do_heartbeat_loop") as loop:
         Command().handle()
