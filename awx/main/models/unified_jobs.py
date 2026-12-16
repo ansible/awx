@@ -22,6 +22,7 @@ from django.db import models, connection, transaction
 # psycopg
 from psycopg import sql
 from django.db.models.constraints import UniqueConstraint
+from django.db.utils import ProgrammingError
 from django.db.models.functions import Length
 from django.core.exceptions import NON_FIELD_ERRORS
 from django.utils.translation import gettext_lazy as _
@@ -1079,7 +1080,17 @@ class UnifiedJob(
 
     @property
     def result_stdout_text(self):
-        related = UnifiedJobDeprecatedStdout.objects.get(pk=self.pk)
+        try:
+            related = UnifiedJobDeprecatedStdout.objects.get(pk=self.pk)
+        except ProgrammingError as exc:
+            # Schemas built without the deprecated stdout column (fresh
+            # SQL Server test databases) simply carry no legacy stdout;
+            # the event-stream path serves the whole read. Only that
+            # missing column reads as empty — a transient failure or an
+            # unrelated schema fault must surface, not read as empty.
+            if connection.vendor == 'postgresql' or 'result_stdout_text' not in str(exc):
+                raise
+            return ''
         return related.result_stdout_text or ''
 
     @result_stdout_text.setter
@@ -1187,32 +1198,53 @@ class UnifiedJob(
             if total > max_supported:
                 raise StdoutMaxBytesExceeded(total, max_supported)
 
-        tbl = self._meta.db_table + 'event'
+        self._stream_event_stdout_to_fd(fd)
+
+    def _stream_event_stdout_to_fd(self, fd):
+        """Write non-empty events in line order."""
+        if connection.vendor == 'postgresql':
+            self._copy_event_stdout_to_fd(fd)
+            return
+
+        # Runner strips trailing CR/LF. Restore the row boundary that COPY
+        # supplies, using the recorded line span, without doubling a
+        # terminator already present in the data.
+        rows = self.get_event_queryset().exclude(stdout='').order_by('start_line').values_list('stdout', 'start_line', 'end_line')
+        for stdout, start_line, end_line in rows.iterator(chunk_size=10000):
+            stdout = stdout.replace('\r\n', '\n').replace('\\r\\n', '\n')
+            fd.write(stdout)
+            if end_line - start_line > stdout.count('\n'):
+                fd.write('\n')
+
+    def _copy_event_stdout_to_fd(self, fd):
+        """Preserve PostgreSQL COPY's row delimiters and text escaping."""
+        event_model = self.event_class
         where_parts = [
-            sql.SQL('{} = {}').format(sql.Identifier(self.event_parent_key), sql.Literal(self.id)),
+            sql.SQL('{} = {}').format(sql.Identifier(event_model.JOB_REFERENCE), sql.Literal(self.id)),
             sql.SQL("stdout != ''"),
         ]
-        if self.has_unpartitioned_events:
-            tbl = '_unpartitioned_' + tbl
-        else:
+        if not self.has_unpartitioned_events:
             where_parts.insert(0, sql.SQL('job_created = {}').format(sql.Literal(self.created)))
 
         copy_sql = sql.SQL('COPY (SELECT stdout FROM {} WHERE {} ORDER BY start_line) TO STDOUT').format(
-            sql.Identifier(tbl),
+            sql.Identifier(event_model._meta.db_table),
             sql.SQL(' AND ').join(where_parts),
         )
-        # psycopg3's copy yields bytes, one row per read, but callers expect
-        # a str-based fd; decode each row as it is written
         with connection.cursor() as cursor, cursor.copy(copy_sql) as copy:
+            # COPY TO emits one complete row per read. Normalize escaped CRLF
+            # inline for both display and downloads, as the old sed pass did.
             while data := copy.read():
                 fd.write(smart_str(bytes(data)).replace('\\r\\n', '\n'))
 
     def _fix_double_escapes(self, content):
-        """
-        Collapse double-escaped sequences into single-escaped form.
-        """
-        # Replace \\ followed by one of ' " \ n r t
-        return re.sub(r'\\([\'"\\nrt])', r'\1', content)
+        """Collapse escape sequences for human-readable output."""
+        if connection.vendor == 'postgresql':
+            return re.sub(r'\\([\'"\\nrt])', r'\1', content)
+        # Replace a DOUBLED backslash followed by one of ' " \ n r t with a
+        # single backslash and the character. Requiring the doubled backslash
+        # keeps single ones intact: a stored Windows path C:\temp must survive
+        # display, where collapsing the backslash-t would render C:temp.
+        return re.sub(r'\\\\([\'"\\nrt])', r'\\\1', content)
 
     def _escape_ascii(self, content):
         # Remove ANSI escape sequences used to embed event data.
