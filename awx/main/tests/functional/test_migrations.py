@@ -6,42 +6,69 @@ When squashing old migrations, update the checkpoints and retire obsolete cases,
 but keep the final smoke test of every installed app's migration leaves.
 """
 
+from pathlib import Path
+from unittest import mock
+from uuid import uuid4
+
 import pytest
 
+from django.conf import settings
+from django.core.management import call_command
 from django.db import connection
 from django.db.migrations.loader import MigrationLoader
 from django.utils.timezone import now
+from django_test_migrations.migrator import Migrator
 
 
-@pytest.fixture(autouse=True)
-def legacy_event_tables(transactional_db):
-    # Run before the migrator fixture, and clean up after its reset but before
-    # transactional_db flushes. Proxy tables are omitted from both the
-    # migrator's table drops and Django's flush: their indexes collide during
-    # replay, and their foreign keys prevent PostgreSQL from flushing afterward.
-    def drop_tables():
-        if connection.vendor != 'postgresql':
-            return
-        with connection.cursor() as cursor:
-            for table in (
-                '_unpartitioned_main_jobevent',
-                '_unpartitioned_main_inventoryupdateevent',
-                '_unpartitioned_main_projectupdateevent',
-                '_unpartitioned_main_adhoccommandevent',
-                '_unpartitioned_main_systemjobevent',
-            ):
-                cursor.execute(f'DROP TABLE IF EXISTS {connection.ops.quote_name(table)} CASCADE')
+@pytest.fixture
+def migrator(django_db_blocker, django_db_use_migrations, django_test_environment, tmp_path):
+    """Own a fresh database without pytest-django's migrate/flush lifecycle.
 
-    drop_tables()
-    yield
-    drop_tables()
+    Keep it separate from the ordinary suite's database, including when this
+    module runs alongside other tests. Always create and destroy it, even with
+    --reuse-db, so there is only one migration pass and no inherited schema.
+    """
+    if not django_db_use_migrations:
+        pytest.skip('--nomigrations was specified')
+
+    original_connection_settings = connection.settings_dict
+    original_database_settings = settings.DATABASES['default']
+    if connection.vendor == 'sqlite':
+        database_name = str(tmp_path / 'migrations.sqlite3')
+    else:
+        database_name = f'test_awx_migrations_{uuid4().hex[:12]}'
+    database_settings = {
+        **original_connection_settings,
+        'TEST': {**original_connection_settings['TEST'], 'NAME': database_name},
+    }
+
+    with django_db_blocker.unblock():
+        connection.close()
+        connection.settings_dict = database_settings
+        settings.DATABASES['default'] = database_settings
+        try:
+            # Retain Django's backend-specific database creation, but do not
+            # migrate or sync models before the journey. Restore the command
+            # immediately: all migrations and post_migrate hooks below are real.
+            with mock.patch('django.core.management.commands.migrate.Command.handle', return_value=None):
+                connection.creation.create_test_db(verbosity=0, autoclobber=True, serialize=False, keepdb=False)
+            yield Migrator()
+        finally:
+            try:
+                # Creation failures must never cause the original DB to be dropped.
+                if connection.settings_dict['NAME'] == database_name and (connection.vendor != 'sqlite' or Path(database_name).exists()):
+                    connection.creation.destroy_test_db(verbosity=0, keepdb=False)
+            finally:
+                connection.close()
+                connection.settings_dict = original_connection_settings
+                settings.DATABASES['default'] = original_database_settings
 
 
-@pytest.mark.django_db
+@pytest.mark.migration_test
 def test_migrations(migrator):
-    # Reset once, then only move forward. New regression cases should insert their
-    # data before the relevant checkpoint and assert against its historical models.
-    migrator.apply_initial_migration(('main', None))
+    # No initial migration/reset: even django_migrations must be absent here.
+    assert connection.introspection.table_names() == []
+    # New cases should insert data before their checkpoint, then only move forward.
     state = migrator.apply_tested_migration(('main', '0180_add_hostmetric_fields'))
     Instance = state.apps.get_model('main', 'Instance')
     Instance.objects.create(hostname='foobar', node_type='control')
@@ -241,3 +268,6 @@ def test_migrations(migrator):
     state = migrator.apply_tested_migration(MigrationLoader(connection).graph.leaf_nodes())
     Instance = state.apps.get_model('main', 'Instance')
     assert Instance.objects.filter(hostname='foobar').count() == 1
+
+    # Run post_migrate hooks on the completed schema, without replaying migrations.
+    call_command('migrate', verbosity=0)
