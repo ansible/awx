@@ -171,3 +171,18 @@ class TestKeyRegeneration:
         os.environ['TOWER_SECRET_KEY'] = custom_key
         new_key = call_command('regenerate_secret_key')
         assert custom_key != new_key
+
+
+@pytest.mark.django_db
+def test_setting_signal_reconnected_after_key_regeneration():
+    """regenerate_secret_key disconnects the Setting post_save handler while
+    re-encrypting values. It must reconnect when done, or every subsequent
+    settings write in the process skips cache invalidation and readers see
+    stale values — mock.patch.object(settings, ...) enters by reading the
+    current value into the 5s in-memory cache, so a patch after a
+    regeneration reads its own stale cached value back."""
+    regenerate_secret_key.Command().handle()
+    from unittest import mock
+
+    with mock.patch.object(settings, 'STDOUT_MAX_BYTES_DISPLAY', 4):
+        assert settings.STDOUT_MAX_BYTES_DISPLAY == 4
