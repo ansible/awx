@@ -400,8 +400,8 @@ class WebSocketRelayManager(object):
                 # running and the broker registration outlives the process.
                 if asyncio.current_task().cancelling():
                     raise
-                # Handle the case where the child task was already canceled by the time we got here.
-                pass
+                # Otherwise the child task was already canceled by the time
+                # we got here; nothing to do.
 
             del self.relay_connections[hostname]
 
