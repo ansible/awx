@@ -10,6 +10,8 @@ from awx import MODE
 from django.conf import settings
 from django.db import connection
 
+from ansible_base.lib.mssql.vendor import is_mssql
+
 
 def set_connection_name(function):
     set_application_name(settings.DATABASES, settings.CLUSTER_HOST_ID, function=function)
@@ -54,7 +56,7 @@ def db_requirement_violations() -> Optional[str]:
             return f"At a minimum, postgres version {MIN_PG_VERSION} is required, found {major_version}\n"
 
         return None
-    elif connection.vendor == 'microsoft':
+    elif is_mssql(connection):
         # SQL Server tech preview (AAP-98734): DAB's connection-time
         # collation check is the mssql equivalent of the PG version floor.
         return None
