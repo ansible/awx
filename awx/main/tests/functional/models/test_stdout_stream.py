@@ -306,25 +306,32 @@ def test_legacy_read_on_postgres_always_raises():
 
 @pytest.mark.django_db
 def test_max_bytes_guard_counts_trailing_whitespace():
-    """The display-path size guard must match PostgreSQL's semantics on every
-    backend: T-SQL's LEN excludes trailing spaces, so a naive Length()
-    undercounts and lets oversized padded stdout through. The sentinel form
-    (append a character, subtract one per row) makes the count exact."""
-    import django.conf
-
-    from django.db import connection
-
-    with mock.patch.object(django.conf.settings, 'STDOUT_MAX_BYTES_DISPLAY', 25):
-        job = make_job_with_events([(0, 'x' * 10 + ' ' * 20)])  # 30 chars
-
-        # the guard's own aggregate, same expression as _write_stdout
-        from django.db.models import Sum
-        from django.db.models.functions import Concat, Length
-        from django.db.models import Value
-
-        total = job.get_event_queryset().exclude(stdout='').aggregate(total=Sum(Length(Concat('stdout', Value('.'))) - Value(1)))['total'] or 0
-        assert total == 30, f"vendor={connection.vendor}: guard undercounts trailing spaces"
-
-        # and end-to-end: 30 chars over a 25 limit must raise on any backend
+    """T-SQL's LEN excludes trailing spaces, so a naive Length() undercounts
+    there and would let oversized padded stdout through the display limit;
+    PostgreSQL and SQLite length() count every character already. Either
+    way, a 30-char padded row must trip a 25-byte limit."""
+    job = make_job_with_events([(0, 'x' * 10 + ' ' * 20)])  # 30 chars
+    with mock.patch.object(settings, 'STDOUT_MAX_BYTES_DISPLAY', 25):
         with pytest.raises(StdoutMaxBytesExceeded):
             job.result_stdout_raw_handle()  # display path enforces the limit
+
+
+@pytest.mark.django_db
+def test_size_guard_expression_is_vendor_split():
+    """PostgreSQL and SQLite keep devel's exact aggregate — a bare
+    Sum(Length('stdout')), no per-row concat allocation, no exclude filter.
+    The sentinel form runs on SQL Server only."""
+    from django.test.utils import CaptureQueriesContext
+
+    job = make_job_with_events([(0, 'x' * 10 + ' ' * 20)])
+    with mock.patch.object(settings, 'STDOUT_MAX_BYTES_DISPLAY', 4):
+        with pytest.raises(StdoutMaxBytesExceeded):
+            with CaptureQueriesContext(connection) as ctx:
+                job.result_stdout_raw_handle()
+    guard_sql = next(q['sql'] for q in ctx.captured_queries if 'SUM' in q['sql']).upper()
+    if connection.vendor == 'microsoft':
+        assert 'CONCAT' in guard_sql  # the sentinel form
+    else:
+        assert 'SUM(LENGTH' in guard_sql.replace(' ', '')  # devel's original expression
+        assert 'COALESCE' not in guard_sql  # no sentinel machinery
+        assert 'NOT (' not in guard_sql  # no exclude filter

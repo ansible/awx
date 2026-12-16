@@ -1194,17 +1194,20 @@ class UnifiedJob(
             # detect the length of all stdout for this UnifiedJob, and
             # if it exceeds settings.STDOUT_MAX_BYTES_DISPLAY bytes,
             # don't bother actually fetching the data
-            # The sentinel form makes the count match PostgreSQL on every
-            # backend: T-SQL's LEN excludes trailing spaces, so a bare
-            # Length() undercounts padded values and lets oversized stdout
-            # through the display limit. Appending one character makes the
-            # trailing spaces interior (LEN counts them); subtracting one per
-            # row restores the exact total. Only char-32 spaces are trimmed
-            # by LEN — tabs and newlines count normally, so one sentinel
-            # character is sufficient.
-            from django.db.models import Value
+            # PostgreSQL and SQLite length() count every character, so they
+            # keep devel's original expression exactly — no per-row concat
+            # allocation. T-SQL's LEN excludes trailing spaces, so SQL Server
+            # needs the sentinel form instead: appending one character makes
+            # the trailing spaces interior (LEN counts them) and subtracting
+            # one per row restores the exact total. Only char-32 spaces are
+            # trimmed by LEN, and CONCAT treats NULL as empty, so one
+            # sentinel character is sufficient and NULL rows count as zero.
+            if connection.vendor == 'microsoft':
+                from django.db.models import Value
 
-            total = self.get_event_queryset().exclude(stdout='').aggregate(total=models.Sum(Length(Concat('stdout', Value('.'))) - Value(1)))['total'] or 0
+                total = self.get_event_queryset().aggregate(total=models.Sum(Length(Concat('stdout', Value('.'))) - Value(1)))['total'] or 0
+            else:
+                total = self.get_event_queryset().aggregate(total=models.Sum(Length('stdout')))['total'] or 0
             if total > max_supported:
                 raise StdoutMaxBytesExceeded(total, max_supported)
 
