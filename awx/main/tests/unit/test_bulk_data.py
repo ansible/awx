@@ -37,7 +37,6 @@ def generate_events(monkeypatch):
         monkeypatch.setattr(models.CredentialType.objects, 'filter', MagicMock())
         monkeypatch.setattr(signals, 'disable_activity_stream', nullcontext)
         monkeypatch.setattr(signals, 'disable_computed_fields', nullcontext)
-        monkeypatch.setattr(models, 'batch_role_ancestor_rebuilding', nullcontext)
         monkeypatch.setattr(transaction, 'atomic', nullcontext)
         monkeypatch.setattr(django, 'setup', lambda: None)
 

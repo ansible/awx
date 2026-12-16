@@ -11,11 +11,9 @@ from datetime import datetime
 import logging
 from uuid import uuid4
 
-
 # Django
 import django
 from django.utils.timezone import now
-
 
 base_dir = os.path.abspath(  # Convert into absolute path string
     os.path.join(  # Current file's grandparent directory
@@ -52,13 +50,11 @@ from awx.main.models import (  # noqa
     User,
     WorkflowJobTemplate,
     WorkflowJobTemplateNode,
-    batch_role_ancestor_rebuilding,
 )
 from awx.main.models.schedules import Schedule  # noqa
 
 from awx.main.signals import disable_activity_stream, disable_computed_fields  # noqa
 from awx.main.utils.common import create_partition  # noqa
-
 
 option_list = [
     make_option('--organizations', action='store', type='int', default=3, help='Number of organizations to create'),
@@ -204,7 +200,7 @@ startTime = datetime.now()
 
 def make_the_data():
     with disable_activity_stream():
-        with batch_role_ancestor_rebuilding(), disable_computed_fields():
+        with disable_computed_fields():
             admin, created = User.objects.get_or_create(username='admin', is_superuser=True)
             if created:
                 admin.is_superuser = True
@@ -494,7 +490,7 @@ def make_the_data():
                             created_by=next(creator_gen),
                             modified_by=next(modifier_gen),
                             playbook="debug.yml",
-                            **extra_kwargs
+                            **extra_kwargs,
                         ),
                     )
                     job_template.credentials.add(next(credential_gen))

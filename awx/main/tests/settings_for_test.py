@@ -21,7 +21,11 @@ SETTINGS_MODULE = 'awx.settings.development'
 CACHES = {'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache', 'LOCATION': 'unique-{}'.format(str(uuid.uuid4()))}}
 DATABASES = {
     'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
+        # Use DAB's SQLite backend so bulk_create(ignore_conflicts=True) compiles to
+        # ON CONFLICT DO NOTHING (skipping only uniqueness conflicts, matching PostgreSQL)
+        # instead of the stock engine's INSERT OR IGNORE (which also swallows NOT NULL and
+        # CHECK violations). Keeps RBAC/bulk-insert tests faithful to production semantics.
+        'ENGINE': 'ansible_base.backends.sqlite3',
         'NAME': os.path.join(BASE_DIR, 'awx.sqlite3'),  # noqa
         'TEST': {
             # Test database cannot be :memory: for inventory tests.

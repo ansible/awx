@@ -2,6 +2,7 @@
 
 import ast
 import datetime as datetime_module
+import re
 import threading
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
@@ -14,7 +15,7 @@ import psycopg
 import django
 from django.apps import apps
 from django.core.management.base import CommandError
-from django.db import DatabaseError, IntegrityError, ProgrammingError, models
+from django.db import DatabaseError, IntegrityError, ProgrammingError, connections, models
 from django.db.models import Max, Min
 from django.db.migrations.state import ModelState, ProjectState
 from django.db.models.sql.subqueries import DeleteQuery
@@ -1232,13 +1233,15 @@ def test_orphan_retention_builds_correlated_delete_without_job_id_parameters():
     # each bounded by a seekable primary-key range instead of one
     # unbounded DELETE over the whole table.
     assert len(statements) == 2
+    expected_cutoff = connections['default'].ops.adapt_datetimefield_value(cutoff)
     for (sql, params), (start, end) in zip(statements, ((1, 6), (6, 11))):
-        assert 'NOT EXISTS' in sql
-        assert '"main_testjob"' in sql
-        assert '"main_testevent"."job_id"' in sql
-        assert '"id" >= %s' in sql
-        assert '"id" < %s' in sql
+        # Microsoft SQL Server uses brackets around identifiers instead of double quotes.
+        unquoted_sql = sql.replace('"', '').replace('[', '').replace(']', '')
+        assert 'NOT EXISTS' in unquoted_sql
+        assert re.search(r'FROM main_testjob (\w+) WHERE \1\.id = \(main_testevent\.job_id\)', unquoted_sql)
+        assert 'main_testevent.job_created < %s' in unquoted_sql
+        assert 'main_testevent.id >= %s' in unquoted_sql
+        assert 'main_testevent.id < %s' in unquoted_sql
         # cutoff and the constant in EXISTS plus the window bounds —
         # never a list of job IDs.
-        assert len(params) == 4
-        assert params[-2:] == (start, end)
+        assert params == (expected_cutoff, 1, start, end)
