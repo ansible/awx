@@ -3,10 +3,9 @@ from unittest import mock
 
 from django.utils.timezone import now
 
-from awx.main.management.commands.cleanup_jobs import Command, _pre_delete_job_host_summaries, JHS_CHUNK_SIZE
 import pytest
 
-from awx.main.management.commands.cleanup_jobs import _pre_delete_job_host_summaries
+from awx.main.management.commands.cleanup_jobs import Command, _pre_delete_job_host_summaries
 from awx.main.models import Host, Inventory, Job, JobHostSummary, Organization
 
 
