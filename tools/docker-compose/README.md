@@ -484,3 +484,8 @@ Notes and caveats:
   updates are not retained on SQL Server by `cleanup_jobs` until a
   concurrency-safe implementation lands, some JSON filter shapes remain
   PostgreSQL-only, and analytics table exports are skipped on SQL Server.
+- T-SQL string comparison is ANSI-padded: `'a'` equals `'a   '` in `=`
+  comparisons (including `JSON_VALUE` output), exact-match filters can
+  therefore match values that differ only in trailing spaces, and unique
+  indexes reject names that differ from existing ones only in trailing
+  spaces. `LIKE` comparisons never pad; stored data is unaffected.
