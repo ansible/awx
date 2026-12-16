@@ -35,7 +35,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.utils.translation import gettext_lazy as _
 
 # Django REST Framework
-from rest_framework.exceptions import APIException, PermissionDenied, ParseError, NotFound
+from rest_framework.exceptions import APIException, PermissionDenied, ParseError, NotFound, ValidationError
 from rest_framework.parsers import FormParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.renderers import JSONRenderer, StaticHTMLRenderer
@@ -59,6 +59,7 @@ from drf_spectacular.utils import extend_schema_view, extend_schema
 from ansible_base.lib.utils.requests import get_remote_hosts
 from ansible_base.rbac.models import RoleEvaluation
 from ansible_base.lib.utils.schema import extend_schema_if_available
+from ansible_base.lib.utils.views.deprecation import DeprecatedFieldsViewMixin, deprecated
 from ansible_base.lib.workload_identity.controller import AutomationControllerJobScope
 
 # flags
@@ -130,7 +131,7 @@ from awx.api.views.mixin import (
     NoTruncateMixin,
     UnifiedJobExcludeMixin,
 )
-from awx.api.pagination import ActivityStreamPagination, UnifiedJobEventPagination, UnifiedJobPagination
+from awx.api.pagination import ActivityStreamPagination, JobPagination, UnifiedJobEventPagination, UnifiedJobPagination
 from awx.main.utils import set_environ
 
 logger = logging.getLogger('awx.api.views')
@@ -171,6 +172,7 @@ def api_exception_handler(exc, context):
     return exception_handler(exc, context)
 
 
+@deprecated(detail='The Dashboard endpoint is deprecated.')
 class DashboardView(APIView):
     deprecated = True
 
@@ -601,6 +603,7 @@ class InstanceGroupAccessList(ResourceAccessList):
     resource_purpose = 'users who can access the instance group'
 
 
+@deprecated(detail='Instance Group Object Roles has been deprecated.')
 class InstanceGroupObjectRolesList(SubListAPIView):
     deprecated = True
     model = models.Role
@@ -771,6 +774,7 @@ class TeamUsersList(BaseUsersList):
     resource_purpose = 'users of a team'
 
 
+@deprecated(detail='Team Roles is deprecated.')
 class TeamRolesList(SubListAttachDetachAPIView):
     deprecated = True
     model = models.Role
@@ -812,6 +816,7 @@ class TeamRolesList(SubListAttachDetachAPIView):
         return super(TeamRolesList, self).post(request, *args, **kwargs)
 
 
+@deprecated(detail='Team Object Roles is deprecated.')
 class TeamObjectRolesList(SubListAPIView):
     deprecated = True
     model = models.Role
@@ -1190,6 +1195,7 @@ class ProjectAccessList(ResourceAccessList):
     resource_purpose = 'users who can access the project'
 
 
+@deprecated(detail='Project Object Roles is deprecated.')
 class ProjectObjectRolesList(SubListAPIView):
     deprecated = True
     model = models.Role
@@ -1243,6 +1249,7 @@ class UserTeamsList(SubListAPIView):
         return models.Team.access_qs(self.request.user, 'view').filter(Q(member_role__members=u) | Q(admin_role__members=u)).distinct()
 
 
+@deprecated(detail='User Roles is deprecated.')
 class UserRolesList(SubListAttachDetachAPIView):
     deprecated = True
     model = models.Role
@@ -1566,6 +1573,7 @@ class CredentialAccessList(ResourceAccessList):
     resource_purpose = 'users who can access the credential'
 
 
+@deprecated(detail='Credential Object Roles is deprecated.')
 class CredentialObjectRolesList(SubListAPIView):
     deprecated = True
     model = models.Role
@@ -1872,12 +1880,47 @@ class CredentialTypeExternalTest(OIDCCredentialTestMixin, SubDetailAPIView):
 
 
 class HostRelatedSearchMixin(object):
+    rest_filters_reserved_names = ('last_job_host_summary__failed', 'not__last_job_host_summary__failed')
+
     @property
     def related_search_fields(self):
         # Edge-case handle: https://github.com/ansible/ansible-tower/issues/7712
         ret = super(HostRelatedSearchMixin, self).related_search_fields
         ret.append('ansible_facts')
         return ret
+
+    def _validate_host_latest_summary_filter_value(self, param_name, value):
+        """Latest-summary host filters only support the documented ``?param=True`` form."""
+        if value != 'True':
+            raise ValidationError({param_name: _('filter value must be True')})
+
+    def _apply_latest_summary_failed_filter(self, qs):
+        """Filter hosts by whether their latest JobHostSummary failed.
+
+        Honors ``last_job_host_summary__failed`` and ``not__last_job_host_summary__failed``
+        with the same AND semantics as other list query string filters.
+        """
+        params = self.request.query_params
+        failed_param = params.get('last_job_host_summary__failed', None)
+        not_failed_param = params.get('not__last_job_host_summary__failed', None)
+        if failed_param is None and not_failed_param is None:
+            return qs
+        if failed_param is not None:
+            self._validate_host_latest_summary_filter_value('last_job_host_summary__failed', failed_param)
+        if not_failed_param is not None:
+            self._validate_host_latest_summary_filter_value('not__last_job_host_summary__failed', not_failed_param)
+        latest_failed = Subquery(models.JobHostSummary.objects.filter(host_id=OuterRef('pk')).order_by('-id').values('failed')[:1])
+        qs = qs.annotate(_latest_failed=latest_failed)
+        if failed_param is not None:
+            qs = qs.filter(_latest_failed=True)
+        if not_failed_param is not None:
+            qs = qs.filter(_latest_failed=False)
+        return qs
+
+    def _with_host_list_queryset(self, qs):
+        """Apply latest-summary list filters and serializer annotations."""
+        qs = self._apply_latest_summary_failed_filter(qs)
+        return qs.with_latest_summary_id()
 
 
 class HostMetricList(ListAPIView):
@@ -1935,7 +1978,7 @@ class HostList(HostRelatedSearchMixin, ListCreateAPIView):
             filter_qs = SmartFilter.query_from_string(filter_string)
             qs &= filter_qs
             qs = qs.distinct()
-        return qs.with_latest_summary_id()
+        return self._with_host_list_queryset(qs)
 
     def list(self, *args, **kwargs):
         try:
@@ -1987,7 +2030,7 @@ class InventoryHostsList(HostRelatedSearchMixin, SubListCreateAttachDetachAPIVie
     resource_purpose = 'hosts of an inventory'
 
     def get_queryset(self):
-        return super().get_queryset().with_latest_summary_id()
+        return self._with_host_list_queryset(super().get_queryset())
 
 
 class HostGroupsList(SubListCreateAttachDetachAPIView):
@@ -2173,7 +2216,7 @@ class GroupHostsList(HostRelatedSearchMixin, SubListCreateAttachDetachAPIView):
     resource_purpose = 'hosts of a group'
 
     def get_queryset(self):
-        return super().get_queryset().with_latest_summary_id()
+        return self._with_host_list_queryset(super().get_queryset())
 
     def update_raw_data(self, data):
         data.pop('inventory', None)
@@ -2206,7 +2249,7 @@ class GroupAllHostsList(HostRelatedSearchMixin, SubListAPIView):
         self.check_parent_access(parent)
         qs = self.request.user.get_queryset(self.model).distinct()  # need distinct for '&' operator
         sublist_qs = parent.all_hosts.distinct()
-        return (qs & sublist_qs).with_latest_summary_id()
+        return self._with_host_list_queryset(qs & sublist_qs)
 
 
 class GroupInventorySourcesList(SubListAPIView):
@@ -2433,7 +2476,7 @@ class InventorySourceList(ListCreateAPIView):
     resource_purpose = 'inventory sources'
 
 
-class InventorySourceDetail(RelatedJobsPreventDeleteMixin, RetrieveUpdateDestroyAPIView):
+class InventorySourceDetail(DeprecatedFieldsViewMixin, RelatedJobsPreventDeleteMixin, RetrieveUpdateDestroyAPIView):
     model = models.InventorySource
     serializer_class = serializers.InventorySourceSerializer
     resource_purpose = 'inventory source detail'
@@ -2609,7 +2652,7 @@ class InventoryUpdateList(ListAPIView):
     resource_purpose = 'inventory updates'
 
 
-class InventoryUpdateDetail(UnifiedJobDeletionMixin, RetrieveDestroyAPIView):
+class InventoryUpdateDetail(DeprecatedFieldsViewMixin, UnifiedJobDeletionMixin, RetrieveDestroyAPIView):
     model = models.InventoryUpdate
     serializer_class = serializers.InventoryUpdateDetailSerializer
     resource_purpose = 'inventory update detail'
@@ -3244,6 +3287,7 @@ class JobTemplateAccessList(ResourceAccessList):
     resource_purpose = 'users who can access a job template'
 
 
+@deprecated(detail='Job Template Object Roles is deprecated.')
 class JobTemplateObjectRolesList(SubListAPIView):
     deprecated = True
     model = models.Role
@@ -3702,6 +3746,7 @@ class WorkflowJobTemplateAccessList(ResourceAccessList):
     resource_purpose = 'users who can access a workflow job template'
 
 
+@deprecated(detail='Workflow Job Template Object Roles is deprecated.')
 class WorkflowJobTemplateObjectRolesList(SubListAPIView):
     deprecated = True
     model = models.Role
@@ -3885,6 +3930,7 @@ class SystemJobTemplateNotificationTemplatesSuccessList(SystemJobTemplateNotific
 class JobList(UnifiedJobExcludeMixin, ListAPIView):
     model = models.Job
     serializer_class = serializers.JobListSerializer
+    pagination_class = JobPagination
     resource_purpose = 'jobs'
 
     @extend_schema_if_available(extensions={"x-ai-description": "A list of jobs."})
@@ -4867,6 +4913,7 @@ class ActivityStreamDetail(RetrieveAPIView):
     resource_purpose = 'activity stream entry detail'
 
 
+@deprecated(detail='Role is deprecated.')
 class RoleList(ListAPIView):
     deprecated = True
     model = models.Role
@@ -4876,6 +4923,7 @@ class RoleList(ListAPIView):
     resource_purpose = 'roles'
 
 
+@deprecated(detail='Role Detail is deprecated')
 class RoleDetail(RetrieveAPIView):
     deprecated = True
     model = models.Role
@@ -4883,6 +4931,7 @@ class RoleDetail(RetrieveAPIView):
     resource_purpose = 'role detail'
 
 
+@deprecated(detail='Role Users List is deprecated')
 class RoleUsersList(SubListAttachDetachAPIView):
     deprecated = True
     model = models.User
@@ -4914,6 +4963,7 @@ class RoleUsersList(SubListAttachDetachAPIView):
         return super(RoleUsersList, self).post(request, *args, **kwargs)
 
 
+@deprecated(detail='Role Teams is deprecated.')
 class RoleTeamsList(SubListAttachDetachAPIView):
     deprecated = True
     model = models.Team

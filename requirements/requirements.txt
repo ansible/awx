@@ -6,7 +6,7 @@ aiofiles==24.1.0
     # via opa-python-client
 aiohappyeyeballs==2.6.1
     # via aiohttp
-aiohttp[speedups]==3.14.3
+aiohttp[speedups]==3.14.5
     # via
     #   -r /awx_devel/requirements/requirements.in
     #   aiohttp-retry
@@ -76,8 +76,10 @@ botocore==1.40.46
     #   -r /awx_devel/requirements/requirements.in
     #   boto3
     #   s3transfer
-brotli==1.2.0
-    # via aiohttp
+brotli==1.2.1
+    # via
+    #   -r /awx_devel/requirements/requirements.in
+    #   aiohttp
 cachetools==6.2.0
     # via -r /awx_devel/requirements/requirements.in
 # certifi @ git+https://github.com/ansible/system-certifi.git@devel  # git requirements installed separately
@@ -119,7 +121,7 @@ cython==3.1.3
     # via -r /awx_devel/requirements/requirements.in
 daphne==4.2.2
     # via -r /awx_devel/requirements/requirements.in
-dispatcherd[pg-notify]==2026.3.25
+dispatcherd[pg-notify]==2026.11.19
     # via -r /awx_devel/requirements/requirements.in
 distro==1.9.0
     # via -r /awx_devel/requirements/requirements.in
@@ -157,7 +159,7 @@ django-polymorphic==4.1.0
     # via -r /awx_devel/requirements/requirements.in
 django-solo==2.4.0
     # via -r /awx_devel/requirements/requirements.in
-djangorestframework==3.15.2
+djangorestframework==3.18.2
     # via
     #   -r /awx_devel/requirements/requirements.in
     #   django-ansible-base
@@ -182,7 +184,7 @@ frozenlist==1.8.0
     #   aiosignal
 gitdb==4.0.12
     # via gitpython
-gitpython==3.1.62
+gitpython==3.2.1
     # via -r /awx_devel/requirements/requirements.in
 googleapis-common-protos==1.70.0
     # via
@@ -367,7 +369,7 @@ psycopg==3.2.10
     #   dispatcherd
 ptyprocess==0.7.0
     # via pexpect
-pyasn1==0.6.2
+pyasn1==0.6.4
     # via
     #   -r /awx_devel/requirements/requirements.in
     #   pyasn1-modules
@@ -384,8 +386,9 @@ pygithub==2.8.1
     # via
     #   -r /awx_devel/requirements/requirements.in
     #   awx-plugins-core
-pyjwt[crypto]==2.10.1
+pyjwt[crypto]==2.15.1
     # via
+    #   -r /awx_devel/requirements/requirements.in
     #   adal
     #   django-ansible-base
     #   msal
@@ -485,7 +488,7 @@ slack-sdk==3.37.0
     # via -r /awx_devel/requirements/requirements.in
 smmap==5.0.2
     # via gitdb
-sqlparse==0.6.0
+sqlparse==0.6.1
     # via
     #   -r /awx_devel/requirements/requirements.in
     #   django
@@ -525,7 +528,7 @@ typing-extensions==4.15.0
     #   twisted
 uritemplate==4.2.0
     # via drf-spectacular
-urllib3==2.6.3
+urllib3==2.8.0
     # via
     #   -r /awx_devel/requirements/requirements.in
     #   botocore
@@ -543,7 +546,7 @@ wheel==0.46.3
     # via -r /awx_devel/requirements/requirements.in
 wrapt==1.17.3
     # via opentelemetry-instrumentation
-yarl==1.22.0
+yarl==1.25.1
     # via aiohttp
 zipp==3.23.0
     # via importlib-metadata

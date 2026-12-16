@@ -9,7 +9,7 @@ from functools import reduce
 
 # Django
 from django.conf import settings
-from django.db.models import Q, Prefetch
+from django.db.models import CharField, Prefetch, Q, TextField
 from django.contrib.auth.models import User
 from django.utils.translation import gettext_lazy as _
 from django.core.exceptions import ObjectDoesNotExist, FieldDoesNotExist
@@ -645,14 +645,8 @@ class UserAccess(BaseAccess):
             Organization.access_qs(self.user, 'change').exists() or Organization.access_qs(self.user, 'audit').exists()
         ):
             qs = User.objects.all()
-        elif settings.ANSIBLE_BASE_ROLE_SYSTEM_ACTIVATED:
-            qs = visible_users(self.user)
         else:
-            qs = (
-                User.objects.filter(pk__in=Organization.access_qs(self.user, 'view').values('member_role__members'))
-                | User.objects.filter(pk=self.user.id)
-                | User.objects.filter(is_superuser=True)
-            ).distinct()
+            qs = visible_users(self.user)
         return qs
 
     def can_add(self, data):
@@ -709,17 +703,15 @@ class UserAccess(BaseAccess):
             if not allow_orphans:
                 # in these cases only superusers can modify orphan users
                 return False
-            if settings.ANSIBLE_BASE_ROLE_SYSTEM_ACTIVATED:
-                target_perms = set(
-                    RoleEvaluation.objects.filter(**RoleEvaluation._actor_role_filter(obj)).values_list('object_id', 'content_type_id', 'codename').distinct()
-                )
-                user_perms = set(
-                    RoleEvaluation.objects.filter(**RoleEvaluation._actor_role_filter(self.user))
-                    .values_list('object_id', 'content_type_id', 'codename')
-                    .distinct()
-                )
-                return not (target_perms - user_perms)
-            return not obj.roles.all().exclude(ancestors__in=self.user.roles.all()).exists()
+            target_perms = set(
+                RoleEvaluation.objects.filter(role_id__in=RoleEvaluation.actor_role_ids(obj)).values_list('object_id', 'content_type_id', 'codename').distinct()
+            )
+            user_perms = set(
+                RoleEvaluation.objects.filter(role_id__in=RoleEvaluation.actor_role_ids(self.user))
+                .values_list('object_id', 'content_type_id', 'codename')
+                .distinct()
+            )
+            return not (target_perms - user_perms)
         else:
             return self.is_all_org_admin(obj)
 
@@ -1130,6 +1122,15 @@ class CredentialAccess(BaseAccess):
 
     @check_superuser
     def can_add(self, data):
+        """
+        Determine if the user can create a credential from the given data.
+
+        Accepts either raw field data (user, team, organization keys) or a
+        reference object (the source credential on a copy). When a
+        reference_obj is provided, the copy can only inherit organization
+        ownership, because user and team are write-only fields that are not
+        stored on the credential itself.
+        """
         if not data:  # So the browseable API will work
             return True
         if data and data.get('user', None):
@@ -1140,11 +1141,14 @@ class CredentialAccess(BaseAccess):
             team_obj = get_object_from_data('team', Team, data)
             if not check_user_access(self.user, Team, 'change', team_obj, None):
                 return False
-        if data and data.get('organization', None):
-            organization_obj = get_object_from_data('organization', Organization, data)
-            if not any([check_user_access(self.user, Organization, 'change', organization_obj, None), self.user in organization_obj.credential_admin_role]):
-                return False
-        if not any(data.get(key, None) for key in ('user', 'team', 'organization')):
+        if not self.check_related('organization', Organization, data, role_field='credential_admin_role'):
+            return False
+        reference_obj = data.get('reference_obj', None)
+        if reference_obj:
+            has_owner = reference_obj.organization_id is not None
+        else:
+            has_owner = any(data.get(key, None) for key in ('user', 'team', 'organization'))
+        if not has_owner:
             return False  # you have to provide 1 owner field
         return True
 
@@ -1329,12 +1333,8 @@ class ExecutionEnvironmentAccess(BaseAccess):
     def can_change(self, obj, data):
         if obj and obj.organization_id is None:
             raise PermissionDenied
-        if settings.ANSIBLE_BASE_ROLE_SYSTEM_ACTIVATED:
-            if not self.user.has_obj_perm(obj, 'change'):
-                return False
-        else:
-            if self.user not in obj.organization.execution_environment_admin_role:
-                raise PermissionDenied
+        if not self.user.has_obj_perm(obj, 'change'):
+            return False
         if not self.check_related('organization', Organization, data, obj=obj, role_field='execution_environment_admin_role'):
             return False
         # Special case that check_related does not catch, org users can not remove the organization from the EE
@@ -1612,7 +1612,12 @@ class JobTemplateAccess(NotificationAttachMixin, UnifiedCredentialsMixin, BaseAc
             if field_name not in [x.name for x in obj._meta.concrete_fields]:
                 continue
             if hasattr(obj, field_name) and getattr(obj, field_name) != new_value:
-                if field_name not in allowed_fields and field_name not in ask_field_names and not self._fk_value_unchanged(obj, field_name, new_value):
+                if (
+                    field_name not in allowed_fields
+                    and field_name not in ask_field_names
+                    and not self._fk_value_unchanged(obj, field_name, new_value)
+                    and not self._blank_value_unchanged(obj, field_name, new_value)
+                ):
                     return False
         return True
 
@@ -1622,6 +1627,17 @@ class JobTemplateAccess(NotificationAttachMixin, UnifiedCredentialsMixin, BaseAc
         if new_value == getattr(obj, fk_id_attr, None):
             return True
         return hasattr(obj, fk_id_attr) and getattr(obj, fk_id_attr) is None and new_value == ''
+
+    def _blank_value_unchanged(self, obj, field_name, new_value):
+        """True if the current and new values are both 'empty' (None vs '') for a nullable, blankable text field.
+
+        The UI sends '' for fields like opa_query_path even when untouched, while rows that predate
+        the field (or were never saved through the API) hold NULL.
+        """
+        field = obj._meta.get_field(field_name)
+        if not (field.null and field.blank and isinstance(field, (CharField, TextField))):
+            return False
+        return getattr(obj, field_name) in (None, '') and new_value in (None, '')
 
     def can_delete(self, obj):
         return self.user.is_superuser or self.user in obj.admin_role
@@ -1680,7 +1696,7 @@ class JobAccess(BaseAccess):
         if not org_access_qs.exists():
             return qs.filter(job_template__in=JobTemplate.access_qs(self.user, 'view'))
 
-        return qs.filter(Q(job_template__in=JobTemplate.access_qs(self.user, 'view')) | Q(organization__in=org_access_qs)).distinct()
+        return qs.filter(Q(job_template__in=JobTemplate.access_qs(self.user, 'view')) | Q(organization__in=org_access_qs))
 
     def can_add(self, data, validate_license=True):
         raise NotImplementedError('Direct job creation not possible in v2 API')
@@ -2554,9 +2570,7 @@ class ScheduleAccess(UnifiedCredentialsMixin, BaseAccess):
         if not JobLaunchConfigAccess(self.user).can_add(data):
             return False
         if not data:
-            if settings.ANSIBLE_BASE_ROLE_SYSTEM_ACTIVATED:
-                return self.user.has_roles.filter(permission_partials__codename__in=['execute_jobtemplate', 'update_project', 'update_inventory']).exists()
-            return Role.objects.filter(role_field__in=['update_role', 'execute_role'], ancestors__in=self.user.roles.all()).exists()
+            return self.user.has_roles.filter(permission_partials__codename__in=['execute_jobtemplate', 'update_project', 'update_inventory']).exists()
 
         return self.check_related('unified_job_template', UnifiedJobTemplate, data, role_field='execute_role', mandatory=True)
 
@@ -2584,11 +2598,7 @@ class NotificationTemplateAccess(BaseAccess):
     prefetch_related = ('created_by', 'modified_by', 'organization')
 
     def filtered_queryset(self):
-        if settings.ANSIBLE_BASE_ROLE_SYSTEM_ACTIVATED:
-            return self.model.access_qs(self.user, 'view')
-        return self.model.objects.filter(
-            Q(organization__in=Organization.access_qs(self.user, 'add_notificationtemplate')) | Q(organization__in=Organization.access_qs(self.user, 'audit'))
-        ).distinct()
+        return self.model.access_qs(self.user, 'view')
 
     @check_superuser
     def can_add(self, data):

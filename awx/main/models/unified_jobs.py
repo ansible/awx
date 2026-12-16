@@ -24,6 +24,7 @@ from django.db import models, connection, transaction
 # psycopg
 from psycopg import sql
 from django.db.models.constraints import UniqueConstraint
+from django.db.models.functions import Length
 from django.core.exceptions import NON_FIELD_ERRORS
 from django.utils.translation import gettext_lazy as _
 from django.utils.timezone import now
@@ -234,7 +235,7 @@ class UnifiedJobTemplate(PolymorphicModel, CommonModelNameNotUnique, ExecutionEn
 
         return (
             RoleEvaluation.objects.filter(
-                **RoleEvaluation._actor_role_filter(accessor),
+                role_id__in=RoleEvaluation.actor_role_ids(accessor),
                 codename__in=all_codenames,
                 content_type_id__in=[ct.id for ct in dab_role_cts],
             )
@@ -865,11 +866,26 @@ class UnifiedJob(
 
         return update_fields
 
-    def _update_parent_instance(self):
+    def _update_parent_instance(self, skip_locked=False):
         parent_instance = self._get_parent_instance()
-        if parent_instance:
+        if not parent_instance:
+            return
+        if skip_locked:
+            with transaction.atomic():
+                locked = type(parent_instance).objects.select_for_update(skip_locked=True).filter(pk=parent_instance.pk).first()
+                if locked is None:
+                    logger.debug(
+                        '%s skipping parent instance update, row locked by another session',
+                        self.log_format,
+                    )
+                    return
+                update_fields = self._update_parent_instance_no_save(locked)
+                if update_fields:
+                    locked.save(update_fields=update_fields)
+        else:
             update_fields = self._update_parent_instance_no_save(parent_instance)
-            parent_instance.save(update_fields=update_fields)
+            if update_fields:
+                parent_instance.save(update_fields=update_fields)
 
     def _set_default_dependencies_processed(self):
         pass
@@ -951,7 +967,7 @@ class UnifiedJob(
             # This dodges lock contention at the expense of the foreign key not being
             # completely correct.
             if getattr(self, 'allow_simultaneous', False):
-                connection.on_commit(self._update_parent_instance)
+                connection.on_commit(lambda: self._update_parent_instance(skip_locked=True))
             else:
                 self._update_parent_instance()
 
@@ -1173,7 +1189,7 @@ class UnifiedJob(
                     # detect the length of all stdout for this UnifiedJob, and
                     # if it exceeds settings.STDOUT_MAX_BYTES_DISPLAY bytes,
                     # don't bother actually fetching the data
-                    total = self.get_event_queryset().aggregate(total=models.Sum(models.Func(models.F('stdout'), function='LENGTH')))['total'] or 0
+                    total = self.get_event_queryset().aggregate(total=models.Sum(Length('stdout')))['total'] or 0
                     if total > max_supported:
                         raise StdoutMaxBytesExceeded(total, max_supported)
 

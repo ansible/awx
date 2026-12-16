@@ -277,6 +277,10 @@ class Project(UnifiedJobTemplate, ProjectOptions, CustomVirtualEnvMixin, Related
         default=False,
         help_text=_('Update the project when a job is launched that uses the project.'),
     )
+    galaxy_update_on_launch = models.BooleanField(
+        default=False,
+        help_text=_('Bypass the ansible-galaxy response cache to fetch latest collection metadata when a job is launched that uses the project.'),
+    )
     scm_update_cache_timeout = models.PositiveIntegerField(
         default=0,
         blank=True,
@@ -575,7 +579,7 @@ class ProjectUpdate(UnifiedJob, ProjectOptions, JobNotificationMixin, TaskManage
     def _get_parent_field_name(self):
         return 'project'
 
-    def _update_parent_instance(self):
+    def _update_parent_instance(self, skip_locked=False):
         if not self.project:
             return  # no parent instance to update
         if self.job_type == PERM_INVENTORY_DEPLOY:
@@ -588,7 +592,7 @@ class ProjectUpdate(UnifiedJob, ProjectOptions, JobNotificationMixin, TaskManage
                 first_update = True
             if not first_update:
                 return
-        return super(ProjectUpdate, self)._update_parent_instance()
+        return super(ProjectUpdate, self)._update_parent_instance(skip_locked=skip_locked)
 
     @classmethod
     def _get_task_class(cls):

@@ -61,7 +61,7 @@ class Migration(migrations.Migration):
         migrations.AddConstraint(
             model_name='instance',
             constraint=models.UniqueConstraint(
-                condition=models.Q(('ip_address', ''), _negated=True),
+                condition=models.Q(('ip_address__gt', '')),
                 fields=('ip_address',),
                 name='unique_ip_address_not_empty',
                 violation_error_message='Field ip_address must be unique.',

@@ -113,7 +113,7 @@ jobs:
         if: >-
           !cancelled()
           && steps.make-run.outputs.cov-report-files != ''
-        uses: codecov/codecov-action@v4
+        uses: codecov/codecov-action@b9fd7d16f6d7d1b5d2bec1a2887e65ceed900238
         with:
           fail_ci_if_error: >-
             ${{
@@ -132,7 +132,7 @@ jobs:
         if: >-
           !cancelled()
           && steps.make-run.outputs.test-result-files != ''
-        uses: codecov/test-results-action@v1
+        uses: codecov/test-results-action@0fa95f0e1eeaafde2c782583b36b28ad0d8c77d3
         with:
           fail_ci_if_error: >-
             ${{
@@ -189,8 +189,6 @@ jobs:
           show-progress: false
 
       - uses: ./.github/actions/setup-python
-        with:
-          python-version: '3.13'
 
       - uses: ./.github/actions/run_awx_devel
         id: awx
@@ -233,7 +231,7 @@ jobs:
       - name: Setup python, referencing action at awx relative path
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
-          python-version: '3.12'
+          python-version-file: awx/.github/python-version
 
       - name: Install playbook dependencies
         run: |
@@ -247,7 +245,7 @@ jobs:
       - name: Build AWX image
         working-directory: awx
         run: |
-          VERSION=`make version-for-buildyml` make awx-kube-build
+          VERSION=$(make version-for-buildyml) make awx-kube-build
         env:
           COMPOSE_TAG: ci
           DEV_DOCKER_TAG_BASE: local
@@ -326,7 +324,7 @@ jobs:
           # - devel
     steps:
       - name: Perform sanity testing
-        uses: ansible-community/ansible-test-gh-action@release/v1
+        uses: ansible-community/ansible-test-gh-action@6ded727edb598e670ac056a8e680ca4050bac0a3
         with:
           ansible-core-version: ${{ matrix.ansible }}
           codecov-token: ${{ secrets.CODECOV_TOKEN }}
@@ -379,8 +377,6 @@ jobs:
           show-progress: false
 
       - uses: ./.github/actions/setup-python
-        with:
-          python-version: '3.13'
 
       - name: Remove system ansible to avoid conflicts
         run: |
@@ -418,7 +414,7 @@ jobs:
         if: >-
           !cancelled()
           && steps.make-run.outputs.cov-report-files != ''
-        uses: codecov/codecov-action@v4
+        uses: codecov/codecov-action@b9fd7d16f6d7d1b5d2bec1a2887e65ceed900238
         with:
           fail_ci_if_error: >-
             ${{
@@ -463,8 +459,6 @@ jobs:
           show-progress: false
 
       - uses: ./.github/actions/setup-python
-        with:
-          python-version: '3.13'
 
       - name: Remove system ansible to avoid conflicts
         run: |
