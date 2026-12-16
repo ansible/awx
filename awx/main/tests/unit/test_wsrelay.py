@@ -427,3 +427,72 @@ def test_run_ws_heartbeat_handle_registers_signals_and_starts_loop():
     assert loop.call_count == 1
     assert sig.signal.call_count == 2
     assert {c.args[0] for c in sig.signal.call_args_list} == {sig.SIGTERM, sig.SIGINT}
+
+
+@pytest.mark.asyncio
+async def test_sigterm_during_offline_cleanup_exits_and_closes_broker():
+    """Alan's reproduction: SIGTERM landing while the heartbeat task is
+    awaiting offline-host cleanup must stop the receive loop and close the
+    broker. The old `except CancelledError: pass` in cleanup_offline_host
+    swallowed the heartbeat task's own cancellation, so the loop kept
+    receiving and the broker registration outlived the process."""
+    manager = make_manager("local-web")
+    manager.stats_mgr = mock.MagicMock()
+
+    # a peer relay connection whose child task lingers: cleanup_offline_host
+    # parks in `await asyncio.wait_for(conn.async_task, timeout=10)` on it
+    class StubConnection:
+        connected = True
+        remote_host = "10.1.1.1"
+
+        def __init__(self):
+            self.async_task = asyncio.get_running_loop().create_task(asyncio.sleep(3600))
+
+        def cancel(self):
+            pass
+
+    manager.relay_connections["other-web"] = StubConnection()
+    manager.known_hosts["other-web"] = "10.1.1.1"
+
+    offline = json.dumps({"action": "offline", "hostname": "other-web", "ip": "10.1.1.1"})
+    # a second beacon: if the loop wrongly survives SIGTERM, it gets consumed
+    online = json.dumps({"action": "online", "hostname": "web-two", "ip": "10.0.0.9"})
+
+    cleanup_started = asyncio.Event()
+    original_cleanup = manager.cleanup_offline_host
+
+    async def tracked_cleanup(hostname):
+        cleanup_started.set()
+        await original_cleanup(hostname)
+
+    manager.cleanup_offline_host = tracked_cleanup
+
+    module = _stub_broker_module()
+    with (
+        mock.patch("awx.main.wsrelay._is_mssql", return_value=True),
+        mock.patch("awx.main.wsrelay.RelayWebsocketStatsManager"),
+        mock.patch("awx.main.wsrelay.get_sql_server_notify_conn_string", return_value="Server=x;Database=y"),
+        mock.patch.dict(sys.modules, {"dispatcherd.brokers.sqlserver": module}),
+        mock.patch("django.conf.settings.BROADCAST_WEBSOCKET_NEW_INSTANCE_POLL_RATE_SECONDS", 0.01),
+    ):
+        broker = module.Broker.return_value
+        broker.probe = mock.AsyncMock(return_value={"snapshot": [], "suspected_stale": ()})
+        broker.aprocess_notify = lambda: async_gen([(HEARTBEAT_CHANNEL, offline), (HEARTBEAT_CHANNEL, online)])
+        broker.aclose = mock.AsyncMock()
+
+        run_task = asyncio.get_running_loop().create_task(manager.run())
+        await asyncio.wait_for(cleanup_started.wait(), 5)
+
+        # SIGTERM lands mid-cleanup, while the heartbeat task is parked in
+        # wait_for on the lingering child connection
+        manager._handle_sigterm()
+        await asyncio.sleep(0.1)
+
+        # the receive loop must be dead: the second beacon was never consumed
+        assert "web-two" not in manager.known_hosts
+
+        async with asyncio.timeout(5):
+            await run_task  # graceful return, no exception
+
+        assert broker.aclose.called
+        assert manager.on_ws_heartbeat_task.done()

@@ -392,7 +392,15 @@ class WebSocketRelayManager(object):
             except asyncio.TimeoutError:
                 logger.warning(f"Tried to cancel relay connection for {hostname} but it timed out during cleanup.")
             except asyncio.CancelledError:
-                # Handle the case where the task was already canceled by the time we got here.
+                # This handler serves the child task's cancellation (the
+                # connection task was already cancelled by the time we got
+                # here). If THIS task is the one being cancelled (SIGTERM
+                # reached _handle_sigterm while we were awaiting cleanup),
+                # the cancellation must propagate or the receive loop keeps
+                # running and the broker registration outlives the process.
+                if asyncio.current_task().cancelling():
+                    raise
+                # Handle the case where the child task was already canceled by the time we got here.
                 pass
 
             del self.relay_connections[hostname]
