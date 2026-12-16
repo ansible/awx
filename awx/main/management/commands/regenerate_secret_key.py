@@ -74,13 +74,22 @@ class Command(BaseCommand):
                 uj.save()
 
     def _settings(self):
-        # don't update the cache, the *actual* value isn't changing
+        """Re-encrypt encrypted settings without invalidating the settings cache.
+
+        Their decrypted values do not change, so the cache-invalidating
+        post_save receiver is detached while saving. It is always reattached,
+        even if re-encryption fails, so later Setting saves in this process
+        keep refreshing the cache.
+        """
         post_save.disconnect(on_post_save_setting, sender=Setting)
-        for setting in Setting.objects.filter().order_by('pk'):
-            if settings_registry.is_setting_encrypted(setting.key):
-                setting.value = decrypt_field(setting, 'value', secret_key=self.old_key)
-                setting.value = encrypt_field(setting, 'value', secret_key=self.new_key)
-                setting.save()
+        try:
+            for setting in Setting.objects.filter().order_by('pk'):
+                if settings_registry.is_setting_encrypted(setting.key):
+                    setting.value = decrypt_field(setting, 'value', secret_key=self.old_key)
+                    setting.value = encrypt_field(setting, 'value', secret_key=self.new_key)
+                    setting.save()
+        finally:
+            post_save.connect(on_post_save_setting, sender=Setting)
 
     def _survey_passwords(self):
         for _type in (JobTemplate, WorkflowJobTemplate):
