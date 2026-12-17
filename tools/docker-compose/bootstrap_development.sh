@@ -2,7 +2,7 @@
 set +x
 
 # Move to the source directory so we can bootstrap
-if [ -f "/awx_devel/manage.py" ]; then
+if [[ -f "/awx_devel/manage.py" ]]; then
     cd /awx_devel
 else
     echo "Failed to find awx source tree, map your development tree volume"
@@ -14,10 +14,32 @@ make awx-link
 make version_file
 
 if [[ -n "$RUN_MIGRATIONS" ]]; then
-    # wait for postgres to be ready
-    while ! nc -z postgres 5432; do
-        echo "Waiting for postgres to be ready to accept connections"; sleep 1;
+    # wait for the database to be ready (connection facts come from the
+    # compose environment for the mssql profile; postgres is the default)
+    while ! nc -z "${DATABASE_HOST:-postgres}" "${DATABASE_PORT:-5432}"; do
+        echo "Waiting for ${DATABASE_HOST:-postgres} to be ready to accept connections"; sleep 1;
     done;
+    if [[ "${DATABASE_HOST:-}" == "mssql" ]]; then
+        # Nothing provisions the dev database before the first migrate; the
+        # SQL Server image only creates system databases at startup. Create
+        # it idempotently against master.
+        python3 - <<'PYEOF'
+import os
+
+import pyodbc
+
+server = f"{os.environ['DATABASE_HOST']},{os.environ['DATABASE_PORT']}"
+conn_str = (
+    f"DRIVER={{ODBC Driver 18 for SQL Server}};SERVER={server};DATABASE=master;"
+    f"UID={os.environ['DATABASE_USER']};PWD={os.environ['MSSQL_SA_PASSWORD']};"
+    "Encrypt=yes;TrustServerCertificate=yes"
+)
+conn = pyodbc.connect(conn_str, autocommit=True)
+dbname = os.environ['DATABASE_NAME']
+conn.cursor().execute(f"IF DB_ID('{dbname}') IS NULL CREATE DATABASE [{dbname}]")
+print(f"database {dbname} ready")
+PYEOF
+    fi
     make migrate
 else
     wait-for-migrations
@@ -25,7 +47,7 @@ fi
 
 
 # Make sure that the UI statifc file directory exists, if UI is not built yet put a placeholder file in it.
-if [ ! -d "/awx_devel/awx/ui/build/awx" ]; then
+if [[ ! -d "/awx_devel/awx/ui/build/awx" ]]; then
     mkdir -p /awx_devel/awx/ui/build/awx
     cp /awx_devel/awx/ui/placeholder_index_awx.html /awx_devel/awx/ui/build/awx/index_awx.html
 fi
@@ -76,12 +98,13 @@ if [[ -n "$RUN_MIGRATIONS" ]]; then
     done
 
     if [[ $EXECUTION_NODE_COUNT > 0 ]]; then
-        awx-manage provision_instance --hostname="receptor-hop" --node_type="hop"
-        awx-manage add_receptor_address --instance="receptor-hop" --address="receptor-hop" --port=5555 --canonical
-        awx-manage register_peers "receptor-hop" --peers "awx-1"
+        HOP_INSTANCE="receptor-hop"
+        awx-manage provision_instance --hostname="$HOP_INSTANCE" --node_type="hop"
+        awx-manage add_receptor_address --instance="$HOP_INSTANCE" --address="$HOP_INSTANCE" --port=5555 --canonical
+        awx-manage register_peers "$HOP_INSTANCE" --peers "awx-1"
         for (( e=1; e<=$EXECUTION_NODE_COUNT; e++ )); do
             awx-manage provision_instance --hostname="receptor-$e" --node_type="execution"
-            awx-manage register_peers "receptor-$e" --peers "receptor-hop"
+            awx-manage register_peers "receptor-$e" --peers "$HOP_INSTANCE"
         done
     fi
 fi

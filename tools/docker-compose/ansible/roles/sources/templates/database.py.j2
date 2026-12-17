@@ -1,3 +1,22 @@
+{%- if mssql_enabled|bool -%}
+DATABASES = {
+    'default': {
+        'ATOMIC_REQUESTS': True,
+        'ENGINE': 'ansible_base.backends.mssql',
+        'NAME': "{{ mssql_database }}",
+        'USER': 'sa',
+        'PASSWORD': "{{ mssql_sa_password }}",
+        'HOST': "mssql",
+        # The in-network container port; mssql_port is only the port
+        # published to the host.
+        'PORT': "1433",
+        'OPTIONS': {
+            'python_driver': 'mssql_python',
+            'extra_params': 'Encrypt=yes;TrustServerCertificate=yes',
+        },
+    }
+}
+{%- else -%}
 DATABASES = {
     'default': {
         'ATOMIC_REQUESTS': True,
@@ -17,3 +36,4 @@ DATABASES = {
 {% endif %}
     }
 }
+{%- endif %}
