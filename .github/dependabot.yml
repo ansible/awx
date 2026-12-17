@@ -8,7 +8,7 @@ updates:
     labels:
       - "docs"
       - "dependencies"
-  - package-ecosystem: "pip"
+  - package-ecosystem: "uv"
     directory: "requirements/"
     schedule:
       interval: "daily" #run daily until we trust it, then back this off to weekly
