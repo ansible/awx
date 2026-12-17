@@ -1595,11 +1595,6 @@ class CredentialCopy(CopyAPIView):
     copy_return_serializer_class = serializers.CredentialSerializer
     resource_purpose = 'copy of a credential'
 
-    def can_copy(self, request, obj, create_kwargs):
-        # The copy keeps only the source's organization as its owner, which
-        # CredentialAccess.can_copy judges from the source credential
-        return request.user.can_access(self.model, 'copy', obj) and request.user.can_access(self.model, 'copy_related', obj)
-
 
 class OIDCCredentialTestMixin:
     """

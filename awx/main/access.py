@@ -276,10 +276,11 @@ class BaseAccess(object):
 
     def can_copy_related(self, obj):
         """
-        can_copy_related() should only be used to check if the user have access to related
-        many to many credentials in when copying the object. It does not check if the user
-        has permission for any other related objects. Therefore, when checking if the user
-        can copy an object, it should always be used in conjunction with can_add()
+        can_copy_related() checks what copying obj needs beyond can_add() of the new
+        object's data, such as use of a job template's many to many credentials, or an
+        organization on a credential. It does not check the related objects that can_add()
+        checks. Therefore, when checking if the user can copy an object, it should always
+        be used in conjunction with can_add()
         """
         return True
 
@@ -1131,13 +1132,17 @@ class CredentialAccess(BaseAccess):
             return True
         return self.check_related('organization', Organization, data, role_field='credential_admin_role')
 
-    @check_superuser
     def can_copy(self, obj):
+        # The copy endpoint checks can_add and can_copy_related, so user_capabilities.copy checks both too
+        return super().can_copy(obj) and self.can_copy_related(obj)
+
+    @check_superuser
+    def can_copy_related(self, obj):
         """
         A copy keeps the source's organization and no other owner, so only
         superusers can copy a credential that has no organization.
         """
-        return self.check_related('organization', Organization, {'reference_obj': obj}, role_field='credential_admin_role', mandatory=True)
+        return obj.organization_id is not None
 
     @check_superuser
     def can_use(self, obj):
