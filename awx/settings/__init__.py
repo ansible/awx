@@ -12,6 +12,7 @@ from ansible_base.lib.dynamic_config import (
 from .functions import (
     assert_production_settings,
     merge_application_name,
+    merge_resource_sync_interval,
     merge_statement_timeout,
     add_backwards_compatibility,
     load_extra_development_files,
@@ -26,6 +27,13 @@ DYNACONF = factory(
     "AWX",
     environments=("development", "production", "quiet", "kube"),
     settings_files=["defaults.py"],
+)
+
+# Include DAB's resource sync interval in the default schedule and snapshot.
+DYNACONF.update(
+    merge_resource_sync_interval(DYNACONF),
+    loader_identifier="awx.settings:resource_sync_interval_default",
+    merge=True,
 )
 
 # Store snapshot before loading any custom config file
@@ -82,6 +90,13 @@ DYNACONF.update(
 DYNACONF.update(
     merge_statement_timeout(DYNACONF),
     loader_identifier="awx.settings:merge_statement_timeout",
+    merge=True,
+)
+
+# Resolve the resource sync interval after configuration files and environment overrides.
+DYNACONF.update(
+    merge_resource_sync_interval(DYNACONF),
+    loader_identifier='awx.settings:resource_sync_interval',
     merge=True,
 )
 
