@@ -390,3 +390,69 @@ def test_last_job_host_summary_failed_filter_both_params(hosts_with_job_summarie
     response = get(url, admin_user)
     assert response.status_code == 200
     assert get_host_names(response) == []
+
+
+@pytest.fixture
+def hosts_with_facts():
+    """Hosts with distinct ansible_facts shapes for row-level SmartFilter
+    assertions. Values are chosen so exact-match assertions hold on every
+    database backend (no case-near-misses, which SQL Server's default
+    case-insensitive collation would conflate)."""
+    org = Organization.objects.create(name="facts-org")
+    inv = Inventory.objects.create(name="facts-inv", organization=org)
+    Host.objects.create(name="facts-scalar", inventory=inv, ansible_facts={'ansible_distribution': 'CentOS', 'retention': 7})
+    Host.objects.create(name="facts-nested", inventory=inv, ansible_facts={'env': {'tier': 'prod'}})
+    Host.objects.create(name="facts-null", inventory=inv, ansible_facts={'retention': None, 'env': {'tier': 'dev'}})
+    Host.objects.create(name="facts-string-null", inventory=inv, ansible_facts={'retention': 'null'})
+    Host.objects.create(name="facts-missing", inventory=inv, ansible_facts={'other': 1})
+    return inv
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    'host_filter,expected',
+    [
+        pytest.param('ansible_facts__ansible_distribution="CentOS"', ['facts-scalar'], id='scalar-string'),
+        pytest.param('ansible_facts__env__tier="prod"', ['facts-nested'], id='nested-scalar'),
+        pytest.param('ansible_facts__env__tier__exact="dev"', ['facts-null'], id='explicit-exact'),
+    ],
+)
+def test_host_filter_facts_exact_match_sets(hosts_with_facts, get, admin_user, host_filter, expected):
+    """Fact-path filters execute against real rows and return exactly the
+    matching hosts — the row-level guard for the KeyTransform/containment
+    compilation shapes (both execute here; the Q shape differs per backend)."""
+    response = host_filter_get(get, admin_user, host_filter)
+    assert response.status_code == 200
+    assert get_host_names(response) == expected
+
+
+@pytest.mark.django_db
+def test_host_filter_facts_unquoted_null_never_matches_the_string_null(hosts_with_facts, get, admin_user):
+    """ansible_facts__retention=null addresses a JSON null, never the string
+    "null": the string-valued host must never match, on any backend. What else
+    matches is backend-defined (documented divergence):
+    - PostgreSQL keeps containment and matches the JSON-null host only.
+    - SQL Server (KeyTransform __isnull via JSON_VALUE) matches JSON null
+      plus hosts missing the key.
+    - SQLite (Django core's JSON_TYPE-based isnull) matches hosts missing
+      the key only — Django deliberately excludes JSON null there.
+    """
+    from django.db import connection
+
+    response = host_filter_get(get, admin_user, 'ansible_facts__retention=null')
+    assert response.status_code == 200
+    names = get_host_names(response)
+    assert 'facts-string-null' not in names
+    if connection.features.supports_json_field_contains:  # PostgreSQL
+        assert names == ['facts-null']
+    elif connection.vendor == 'sqlite':
+        assert names == ['facts-missing', 'facts-nested']
+    else:  # SQL Server
+        assert names == ['facts-missing', 'facts-nested', 'facts-null']
+
+
+@pytest.mark.django_db
+def test_host_filter_facts_unknown_key_matches_nothing(hosts_with_facts, get, admin_user):
+    response = host_filter_get(get, admin_user, 'ansible_facts__nonexistent_key="x"')
+    assert response.status_code == 200
+    assert get_host_names(response) == []
