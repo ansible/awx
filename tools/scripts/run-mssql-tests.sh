@@ -6,20 +6,15 @@ set -euo pipefail
 dnf install -y -q unixODBC
 pip install -q --only-binary :all: -r requirements/requirements_mssql.txt
 
-# Register the MS ODBC driver library shipped by the mssql-python-odbc pip
-# package with unixODBC, so pyodbc (used by dispatcherd's sql_server broker)
-# can load "ODBC Driver 18 for SQL Server" without a system-wide driver
-# install.
-driver_lib=$(find /var/lib/awx/venv -path '*mssql_python_odbc/libs/linux/rhel*' -name 'libmsodbcsql*.so*' | head -1)
-if [[ -z "${driver_lib}" ]]; then
-    echo "ERROR: could not locate the MS ODBC driver library (mssql-python-odbc)" >&2
-    exit 1
-fi
-cat > /etc/odbcinst.ini <<DRIVER_INI
-[ODBC Driver 18 for SQL Server]
-Description=Microsoft ODBC Driver 18 for SQL Server (pip mssql-python-odbc)
-Driver=${driver_lib}
-DRIVER_INI
+# Register the MS ODBC driver (mssql-python-odbc pip wheel) with unixODBC so
+# pyodbc can load "ODBC Driver 18 for SQL Server".
+bash tools/scripts/register_msodbc_driver.sh
+
+# The awx package metadata: dev containers normally get awx.egg-info from the
+# entrypoint's `make awx-link` bootstrap; this script bypasses the entrypoint,
+# so generate it when the mounted checkout has none (importlib.metadata lookups
+# in awx.conf fail otherwise on freshly built images without an sdist install).
+[[ -d "/awx_devel/awx.egg-info" ]] || python3 /awx_devel/tools/scripts/egg_info_dev > /dev/null
 
 # App initialization on a real backend reads awx.conf settings backed by the
 # Setting model (e.g. get_auto_max_workers during dispatcherd config); the
