@@ -220,7 +220,7 @@ requirements_test: requirements
 # input; uv.lock and requirements*.txt are generated. See requirements/README.md.
 UV ?= uv
 UV_LOCK_ARGS ?=
-UV_EXPORT = cd requirements && $(UV) export --quiet --frozen --no-hashes
+UV_EXPORT = cd requirements && $(UV) export --quiet --frozen
 # Packages provided from git. `make bump_git_requirements` moves them to the
 # newest commit on their branch.
 GIT_REQUIREMENTS ?= ansible-runner awx-plugins-core awx-plugins-interfaces certifi django-ansible-base
