@@ -38,9 +38,6 @@ services:
 {% if mssql_enabled|bool %}
       DATABASE_HOST: mssql
       DATABASE_PORT: '1433'
-      DATABASE_USER: sa
-      DATABASE_NAME: "{{ mssql_database }}"
-      MSSQL_SA_PASSWORD: "{{ mssql_sa_password }}"
 {% endif %}
       MAIN_NODE_TYPE: "${MAIN_NODE_TYPE:-hybrid}"
       RECEPTORCTL_SOCKET: {{ receptor_socket_file }}
@@ -89,8 +86,8 @@ services:
     privileged: true
     depends_on:
 {% if mssql_enabled|bool %}
-      mssql:
-        condition: service_started
+      mssql_init:
+        condition: service_completed_successfully
 {% else %}
       postgres:
         condition: service_started
@@ -202,6 +199,29 @@ services:
       - awx
     ports:
       - "{{ mssql_port }}:1433"
+    # The port opens before SQL Server accepts logins; gate on a real query.
+    healthcheck:
+      test: ["CMD-SHELL", "SQLCMDPASSWORD=\"$$MSSQL_SA_PASSWORD\" /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -b -Q 'SELECT 1' -o /dev/null"]
+      interval: 5s
+      timeout: 5s
+      start_period: 20s
+      retries: 30
+  # One-shot: the SQL Server image only creates system databases, so create
+  # the AWX database (idempotently) before any awx container starts. Plays the
+  # role POSTGRESQL_DATABASE plays for the postgres service.
+  mssql_init:
+    image: mcr.microsoft.com/mssql/server:2025-latest
+    container_name: tools_mssql_init_1
+    depends_on:
+      mssql:
+        condition: service_healthy
+    environment:
+      SQLCMDPASSWORD: "{{ mssql_sa_password }}"
+    entrypoint: ["/opt/mssql-tools18/bin/sqlcmd", "-C", "-S", "mssql", "-U", "sa", "-b",
+                 "-Q", "IF DB_ID('{{ mssql_database }}') IS NULL CREATE DATABASE [{{ mssql_database }}]"]
+    networks:
+      - awx
+    restart: "no"
 {% else %}
   postgres:
     image: quay.io/sclorg/postgresql-15-c9s

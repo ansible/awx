@@ -14,32 +14,11 @@ make awx-link
 make version_file
 
 if [[ -n "$RUN_MIGRATIONS" ]]; then
-    # wait for the database to be ready (connection facts come from the
-    # compose environment for the mssql profile; postgres is the default)
+    # wait for the database to be ready (the mssql profile sets DATABASE_HOST/
+    # DATABASE_PORT; its mssql_init compose service creates the database)
     while ! nc -z "${DATABASE_HOST:-postgres}" "${DATABASE_PORT:-5432}"; do
         echo "Waiting for ${DATABASE_HOST:-postgres} to be ready to accept connections"; sleep 1;
     done;
-    if [[ "${DATABASE_HOST:-}" == "mssql" ]]; then
-        # Nothing provisions the dev database before the first migrate; the
-        # SQL Server image only creates system databases at startup. Create
-        # it idempotently against master.
-        python3 - <<'PYEOF'
-import os
-
-import pyodbc
-
-server = f"{os.environ['DATABASE_HOST']},{os.environ['DATABASE_PORT']}"
-conn_str = (
-    f"DRIVER={{ODBC Driver 18 for SQL Server}};SERVER={server};DATABASE=master;"
-    f"UID={os.environ['DATABASE_USER']};PWD={os.environ['MSSQL_SA_PASSWORD']};"
-    "Encrypt=yes;TrustServerCertificate=yes"
-)
-conn = pyodbc.connect(conn_str, autocommit=True)
-dbname = os.environ['DATABASE_NAME']
-conn.cursor().execute(f"IF DB_ID('{dbname}') IS NULL CREATE DATABASE [{dbname}]")
-print(f"database {dbname} ready")
-PYEOF
-    fi
     make migrate
 else
     wait-for-migrations
