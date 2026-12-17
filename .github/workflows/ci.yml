@@ -214,8 +214,12 @@ jobs:
       # Known mssql baseline (ANSTRAT-1887 tech preview) — each entry cites its
       # root cause; anything failing that is NOT on this list fails the job.
       # Groups (see PR description for the full-suite analysis):
-      # - test_unified_jobs_stdout module (61 tests): the COPY-protocol stdout
-      #   streaming path — replaced by Phase 2 PR 4 (chunked reads).
+      # - test_legacy_result_stdout ids (12, narrowed from the whole-module
+      #   deselect now that #16861's streaming rewrite is merged and the rest
+      #   of the module passes): their fixtures WRITE the deprecated
+      #   result_stdout_text column, which --nomigrations (models-built) test
+      #   schemas lack on every backend; sqlite never exercises the path.
+      #   Real (migrate-built) databases are unaffected.
       # - test_unified_jobs_view redaction ids (8): same stdout endpoint,
       #   same PR 4 family.
       # - test_credential module (28): Django's flush on SQL Server does not
@@ -254,7 +258,18 @@ jobs:
             --junitxml=reports/junit.xml
           MSSQL_TEST_TARGETS: >-
             awx/main/tests/unit awx/main/tests/functional awx/conf/tests
-            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_text_fallback[txt-_mk_project_update-api:project_update_stdout]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_text_fallback[txt-_mk_inventory_update-api:inventory_update_stdout]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_text_fallback[ansi-_mk_project_update-api:project_update_stdout]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_text_fallback[ansi-_mk_inventory_update-api:inventory_update_stdout]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_text_fallback[txt_download-_mk_project_update-api:project_update_stdout]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_text_fallback[txt_download-_mk_inventory_update-api:inventory_update_stdout]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_text_fallback[ansi_download-_mk_project_update-api:project_update_stdout]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_text_fallback[ansi_download-_mk_inventory_update-api:inventory_update_stdout]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_with_max_bytes[txt-_mk_project_update-api:project_update_stdout]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_with_max_bytes[txt-_mk_inventory_update-api:inventory_update_stdout]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_with_max_bytes[ansi-_mk_project_update-api:project_update_stdout]
+            --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_with_max_bytes[ansi-_mk_inventory_update-api:inventory_update_stdout]
             --deselect awx/main/tests/functional/api/test_credential.py
             --deselect awx/main/tests/functional/api/test_smart_inventory.py::test_host_filter_ansible_facts_exact
             --deselect awx/main/tests/functional/api/test_smart_inventory.py::test_host_filter_unicode
