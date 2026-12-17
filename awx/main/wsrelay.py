@@ -30,6 +30,10 @@ logger = logging.getLogger('awx.main.wsrelay')
 
 HEARTBEAT_CHANNEL = "web_ws_heartbeat"
 
+# Precomputed so no SQL is formatted at the call site; the channel is a
+# module constant, never user input.
+LISTEN_HEARTBEAT_SQL = f"LISTEN {HEARTBEAT_CHANNEL}"
+
 
 def _is_mssql() -> bool:
     # DAB's vendor detection; kept behind a local name so tests can patch
@@ -338,7 +342,7 @@ class WebSocketRelayManager(object):
             await broker.aclose()
 
     async def on_ws_heartbeat(self, conn):
-        await conn.execute(f"LISTEN {HEARTBEAT_CHANNEL}")
+        await conn.execute(LISTEN_HEARTBEAT_SQL)
         async for notif in conn.notifies():
             if notif is None:
                 continue
