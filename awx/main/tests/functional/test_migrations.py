@@ -1,4 +1,4 @@
-"""One forward migration journey, shared by the PostgreSQL and SQLite checks.
+"""One forward migration journey, shared by PostgreSQL, SQLite, and MSSQL checks.
 
 Keep regression data and assertions at their historical migration checkpoints.
 Splitting this into separate tests repeats database creation and migration replay.
