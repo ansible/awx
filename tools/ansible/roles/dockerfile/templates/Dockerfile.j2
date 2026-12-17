@@ -62,7 +62,12 @@ RUN dnf -y update && dnf install -y 'dnf-command(config-manager)' && \
 RUN mkdir -p ~/.ssh && chmod 0700 ~/.ssh
 RUN ssh-keyscan github.com > ~/.ssh/known_hosts
 
+{% if image_architecture == 'ppc64le' %}
+# ghcr.io/astral-sh/uv has no ppc64le image; use the ppc64le wheel from PyPI
+RUN pip3.12 install uv==0.13.13
+{% else %}
 COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /usr/local/bin/uv
+{% endif %}
 
 RUN uv pip install --system --python python3.12 -vv build
 
@@ -153,7 +158,12 @@ RUN dnf -y update && dnf install -y 'dnf-command(config-manager)' && \
     xmlsec1-openssl && \
     dnf -y clean all
 
+{% if image_architecture == 'ppc64le' %}
+# ghcr.io/astral-sh/uv has no ppc64le image; use the ppc64le wheel from PyPI
+RUN pip3.12 install uv==0.13.13
+{% else %}
 COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /usr/local/bin/uv
+{% endif %}
 
 RUN uv pip install --system --python python3.12 -vv virtualenv supervisor dumb-init build
 
