@@ -30,9 +30,9 @@ logger = logging.getLogger('awx.main.wsrelay')
 
 HEARTBEAT_CHANNEL = "web_ws_heartbeat"
 
-# Precomputed so no SQL is formatted at the call site; the channel is a
-# module constant, never user input.
-LISTEN_HEARTBEAT_SQL = f"LISTEN {HEARTBEAT_CHANNEL}"
+# The channel is a module constant, never user input; the statement is
+# built once here so the execute call site carries no formatting.
+LISTEN_HEARTBEAT_SQL = f"LISTEN {HEARTBEAT_CHANNEL}"  # NOSONAR: constant channel name, not user input
 
 
 def _is_mssql() -> bool:

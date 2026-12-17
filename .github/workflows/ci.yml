@@ -226,8 +226,9 @@ jobs:
       #   reseed IDENTITY columns (PG/sqlite TRUNCATE RESTART IDENTITY does),
       #   so pk=1 assumptions break after the first flush — tracked as
       #   AAP-105744 (upstream mssql-django candidate or a conftest shim).
-      # - smart-inventory/inventory JSON __contains ids (6): removed when
-      #   ansible/awx#16846 merges (KeyTransform rewrite).
+      # - smart-inventory/inventory JSON __contains ids (6): removed —
+      #   ansible/awx#16846's KeyTransform rewrite merged and they pass
+      #   (verified live).
       # - notifications __regex id: __regex unsupported on mssql (C-5) —
       #   Phase 3 API documentation item.
       # - rbac_workflow + schedule ids: SQL Server unique indexes treat NULLs
@@ -271,12 +272,6 @@ jobs:
             --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_with_max_bytes[ansi-_mk_project_update-api:project_update_stdout]
             --deselect awx/main/tests/functional/api/test_unified_jobs_stdout.py::test_legacy_result_stdout_with_max_bytes[ansi-_mk_inventory_update-api:inventory_update_stdout]
             --deselect awx/main/tests/functional/api/test_credential.py
-            --deselect awx/main/tests/functional/api/test_smart_inventory.py::test_host_filter_ansible_facts_exact
-            --deselect awx/main/tests/functional/api/test_smart_inventory.py::test_host_filter_unicode
-            --deselect awx/main/tests/functional/api/test_smart_inventory.py::test_urlencode_host_filter
-            --deselect awx/main/tests/functional/api/test_inventory.py::test_host_filter_ansible_facts_exact
-            --deselect awx/main/tests/functional/api/test_inventory.py::test_host_filter_unicode
-            --deselect awx/main/tests/functional/api/test_inventory.py::test_urlencode_host_filter
             --deselect awx/main/tests/functional/api/test_inventory.py::test_inventory_hosts_attach_uses_bounded_membership_check
             --deselect awx/main/tests/functional/api/test_notifications.py::test_search_on_notification_configuration_is_prevented
             --deselect awx/main/tests/functional/api/test_job.py::TestControllerNode::test_field_controller_node_exists
