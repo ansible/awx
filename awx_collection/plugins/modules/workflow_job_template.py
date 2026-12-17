@@ -802,7 +802,10 @@ def destroy_workflow_nodes(module, response, workflow_id):
 
     # Loop through found fields
     for workflow_node in existing_items['json']['results']:
-        response.append(module.delete_endpoint(workflow_node['url']))
+        # 404 means the node is already gone (stale list / concurrent delete) — treat as success
+        result = module.delete_endpoint(workflow_node['url'], return_none_on_404=True)
+        if result is not None:
+            response.append(result)
 
 
 def main():
