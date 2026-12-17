@@ -234,14 +234,18 @@ jobs:
       # - rbac_workflow + schedule ids: SQL Server unique indexes treat NULLs
       #   as equal and raise driver-text violations — Phase 3 filtered-index /
       #   message-normalization decision.
-      # - token_sjt_removal/consolidate_teams/activity_stream ids: raw-SQL and
-      #   old-RBAC-sync delete orderings assume sqlite's latent FK
-      #   enforcement — AAP-102886 (Phase 4 binding work).
-      # - controller_node + SystemJob notification ids: the
-      #   UnifiedJobDeprecatedStdout unmanaged proxy maps onto a column that
-      #   only exists on migration-built schemas; --nomigrations test
-      #   databases lack it on every backend, sqlite just never exercises the
-      #   path. Real (migrate-built) databases are unaffected.
+      # - token_sjt_removal/activity_stream ids: raw-SQL and old-RBAC-sync
+      #   delete orderings assume sqlite's latent FK enforcement —
+      #   AAP-102886 (Phase 4 binding work). consolidate_teams now passes
+      #   (removed from this list).
+      # - the stdout redaction + legacy ids (20): fixtures WRITE the
+      #   deprecated result_stdout_text column that --nomigrations
+      #   (models-built) test schemas lack on every backend; sqlite never
+      #   exercises the path. Real (migrate-built) databases are unaffected,
+      #   and #16833's schema work makes the column exist in models-built
+      #   schemas, so this family self-removes when it merges.
+      #   controller_node and the SystemJob notification context pass since
+      #   #16861's legacy-column guard and are removed from this list.
       # - events host-summary id: pk-sequence assumptions (identity reseed
       #   family).
       # - session_overlimit: unordered queryset list assertion.
@@ -274,7 +278,6 @@ jobs:
             --deselect awx/main/tests/functional/api/test_credential.py
             --deselect awx/main/tests/functional/api/test_inventory.py::test_inventory_hosts_attach_uses_bounded_membership_check
             --deselect awx/main/tests/functional/api/test_notifications.py::test_search_on_notification_configuration_is_prevented
-            --deselect awx/main/tests/functional/api/test_job.py::TestControllerNode::test_field_controller_node_exists
             --deselect awx/main/tests/functional/api/test_unified_jobs_view.py::test_project_update_redaction_enabled[json-application/json]
             --deselect awx/main/tests/functional/api/test_unified_jobs_view.py::test_project_update_redaction_enabled[ansi-text/plain]
             --deselect awx/main/tests/functional/api/test_unified_jobs_view.py::test_project_update_redaction_enabled[txt-text/plain]
@@ -285,10 +288,8 @@ jobs:
             --deselect awx/main/tests/functional/api/test_unified_jobs_view.py::test_job_redaction_disabled[html-text/html]
             --deselect awx/main/tests/functional/migrations/test_token_sjt_removal.py::test_cleanup_orphaned_token_schedules
             --deselect awx/main/tests/functional/models/test_events.py::TestEvents::test_host_summary_generation_with_deleted_hosts
-            --deselect awx/main/tests/functional/models/test_notifications.py::TestJobNotificationMixin::test_context[SystemJob]
             --deselect awx/main/tests/functional/models/test_schedule.py::test_duplicate_name_within_template
             --deselect awx/main/tests/functional/test_session.py::test_session_overlimit
-            --deselect awx/main/tests/functional/dab_rbac/test_consolidate_teams.py::test_consolidate_indirect_user_roles_circular_reference
             --deselect awx/main/tests/functional/dab_rbac/test_dab_rbac_activity_stream.py::TestRoleAssignmentActivityStream::test_cascade_delete_does_not_record_contentless_entry
             --deselect awx/main/tests/functional/rbac/test_rbac_workflow.py::TestWorkflowJobTemplateNodeAccess::test_change_JT_no_start_perm
             --deselect awx/main/tests/unit/commands/test_inventory_import.py::TestInvalidOptions::test_invalid_options_missing_source
