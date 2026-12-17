@@ -7,7 +7,9 @@ DATABASES = {
         'USER': 'sa',
         'PASSWORD': "{{ mssql_sa_password }}",
         'HOST': "mssql",
-        'PORT': "{{ mssql_port }}",
+        # The in-network container port; mssql_port is only the port
+        # published to the host.
+        'PORT': "1433",
         'OPTIONS': {
             'python_driver': 'mssql_python',
             'extra_params': 'Encrypt=yes;TrustServerCertificate=yes',

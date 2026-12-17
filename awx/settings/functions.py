@@ -13,9 +13,14 @@ def merge_application_name(settings):
         # The ODBC driver takes the application name from the connection
         # string (APP keyword inside extra_params) — a bare
         # `application_name` key is a psycopg kwarg mssql-django would pass
-        # through to the connect call and fail on.
+        # through to the connect call and fail on. Append to any existing
+        # extra_params (e.g. the dev template's Encrypt/TrustServerCertificate)
+        # rather than replacing them.
         name = get_application_name(settings.get("CLUSTER_HOST_ID"))
-        return {"DATABASES__default__OPTIONS__extra_params": f"APP={name}"}
+        app = f"APP={name}"
+        existing = settings.get("DATABASES__default__OPTIONS__extra_params", "") or ""
+        value = f"{existing};{app}" if existing else app
+        return {"DATABASES__default__OPTIONS__extra_params": value}
     return {"DATABASES__default__OPTIONS__application_name": get_application_name(settings.get("CLUSTER_HOST_ID"))}
 
 

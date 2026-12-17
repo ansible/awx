@@ -85,3 +85,23 @@ def test_merge_application_name_mssql_maps_to_odbc_app():
     extra = result["DATABASES__default__OPTIONS__extra_params"]
     assert "APP=awx-" in extra
     assert "test-cluster" in extra
+
+
+def test_merge_application_name_mssql_appends_to_existing_extra_params():
+    """The dev template ships Encrypt/TrustServerCertificate in extra_params;
+    the APP keyword must append to them, not replace them (CodeRabbit)."""
+    from awx.settings.functions import merge_application_name
+
+    settings = {
+        "DATABASES__default__ENGINE": "ansible_base.backends.mssql",
+        "DATABASES__default__OPTIONS__extra_params": "Encrypt=yes;TrustServerCertificate=yes",
+        "CLUSTER_HOST_ID": "test-cluster-host-id",
+    }
+    extra = merge_application_name(settings)["DATABASES__default__OPTIONS__extra_params"]
+    assert extra.startswith("Encrypt=yes;TrustServerCertificate=yes;APP=")
+    assert "test-cluster-host-id" in extra.split(";", 2)[-1]
+
+    # and with no existing value the APP keyword stands alone
+    settings["DATABASES__default__OPTIONS__extra_params"] = ""
+    extra = merge_application_name(settings)["DATABASES__default__OPTIONS__extra_params"]
+    assert extra.startswith("APP=awx-")
