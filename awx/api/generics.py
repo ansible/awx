@@ -987,6 +987,13 @@ class CopyAPIView(GenericAPIView):
                 ret.update(CopyAPIView.copy_model_obj(obj, new_obj, type(sub_obj), sub_obj, creater))
         return ret
 
+    def can_copy(self, request, obj, create_kwargs):
+        """
+        Return whether the request user may copy obj into a new object built
+        from create_kwargs (related objects given by pk).
+        """
+        return request.user.can_access(self.model, 'add', create_kwargs) and request.user.can_access(self.model, 'copy_related', obj)
+
     def get(self, request, *args, **kwargs):
         obj = self.get_object()
         if not request.user.can_access(obj.__class__, 'read', obj):
@@ -995,7 +1002,7 @@ class CopyAPIView(GenericAPIView):
         for key in create_kwargs:
             create_kwargs[key] = getattr(create_kwargs[key], 'pk', None) or create_kwargs[key]
         try:
-            can_copy = request.user.can_access(self.model, 'add', create_kwargs) and request.user.can_access(self.model, 'copy_related', obj)
+            can_copy = self.can_copy(request, obj, create_kwargs)
         except PermissionDenied:
             return Response({'can_copy': False})
         return Response({'can_copy': can_copy})
@@ -1008,9 +1015,7 @@ class CopyAPIView(GenericAPIView):
         create_kwargs_check = {}
         for key in create_kwargs:
             create_kwargs_check[key] = getattr(create_kwargs[key], 'pk', None) or create_kwargs[key]
-        if not request.user.can_access(self.model, 'add', create_kwargs_check):
-            raise PermissionDenied()
-        if not request.user.can_access(self.model, 'copy_related', obj):
+        if not self.can_copy(request, obj, create_kwargs_check):
             raise PermissionDenied()
         serializer = self.get_serializer(data=request.data)
         if not serializer.is_valid():

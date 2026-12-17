@@ -1123,34 +1123,21 @@ class CredentialAccess(BaseAccess):
     @check_superuser
     def can_add(self, data):
         """
-        Determine if the user can create a credential from the given data.
-
-        Accepts either raw field data (user, team, organization keys) or a
-        reference object (the source credential on a copy). When a
-        reference_obj is provided, the copy can only inherit organization
-        ownership, because user and team are write-only fields that are not
-        stored on the credential itself.
+        Creating a credential in an organization requires credential admin
+        rights there. The create serializers check their write-only user and
+        team fields and require one owner, so that is not repeated here.
         """
         if not data:  # So the browseable API will work
             return True
-        if data and data.get('user', None):
-            user_obj = get_object_from_data('user', User, data)
-            if not bool(self.user == user_obj or UserAccess(self.user).can_admin(user_obj, None, check_setting=False)):
-                return False
-        if data and data.get('team', None):
-            team_obj = get_object_from_data('team', Team, data)
-            if not check_user_access(self.user, Team, 'change', team_obj, None):
-                return False
-        if not self.check_related('organization', Organization, data, role_field='credential_admin_role'):
-            return False
-        reference_obj = data.get('reference_obj', None)
-        if reference_obj:
-            has_owner = reference_obj.organization_id is not None
-        else:
-            has_owner = any(data.get(key, None) for key in ('user', 'team', 'organization'))
-        if not has_owner:
-            return False  # you have to provide 1 owner field
-        return True
+        return self.check_related('organization', Organization, data, role_field='credential_admin_role')
+
+    @check_superuser
+    def can_copy(self, obj):
+        """
+        A copy keeps the source's organization and no other owner, so only
+        superusers can copy a credential that has no organization.
+        """
+        return self.check_related('organization', Organization, {'reference_obj': obj}, role_field='credential_admin_role', mandatory=True)
 
     @check_superuser
     def can_use(self, obj):

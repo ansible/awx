@@ -52,7 +52,7 @@ from ansible_base.rbac import permission_registry
 
 # AWX
 from awx.api.validation_patterns import inject_patterns_into_field_list
-from awx.main.access import get_user_capabilities
+from awx.main.access import check_user_access, get_user_capabilities
 from awx.main.constants import ACTIVE_STATES, org_role_to_permission
 from awx.main.models import (
     ActivityStream,
@@ -3354,6 +3354,26 @@ class CredentialSerializerCreate(CredentialSerializer):
     class Meta:
         model = Credential
         fields = ('*', 'user', 'team')
+
+    def _request_user(self):
+        request = self.context.get('request')
+        return getattr(request, 'user', None)
+
+    def validate_user(self, user):
+        # Granting the owner role to a user needs to be that user or an admin of theirs
+        if user:
+            request_user = self._request_user()
+            if request_user != user and not (request_user and check_user_access(request_user, User, 'admin', user, None, check_setting=False)):
+                raise PermissionDenied()
+        return user
+
+    def validate_team(self, team):
+        # Granting the owner role to a team needs change access to that team
+        if team:
+            request_user = self._request_user()
+            if not (request_user and check_user_access(request_user, Team, 'change', team, None)):
+                raise PermissionDenied()
+        return team
 
     def validate(self, attrs):
         owner_fields = set()
