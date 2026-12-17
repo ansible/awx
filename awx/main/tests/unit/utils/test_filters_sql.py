@@ -20,6 +20,14 @@ from django.db.backends.postgresql.base import DatabaseWrapper as PGWrapper
 
 from awx.main.utils.filters import SmartFilter
 
+try:
+    from ansible_base.backends.mssql.base import DatabaseWrapper as MSSQLWrapper
+
+    HAS_MSSQL = True
+except ImportError:  # pragma: no cover — mssql-django not installed in api-test image
+    MSSQLWrapper = None  # type: ignore[assignment]
+    HAS_MSSQL = False
+
 _PG_SETTINGS = {
     "ENGINE": "django.db.backends.postgresql",
     "NAME": "dab_db",
@@ -52,14 +60,12 @@ def _pg_connection():
 
 
 def _mssql_connection():
-    # Import lazily so the module still loads on images without mssql-django
-    from ansible_base.backends.mssql.base import DatabaseWrapper as MSSQLWrapper
-
+    assert HAS_MSSQL and MSSQLWrapper is not None, "mssql-django not installed"
     # Pre-populate the version cache so as_sql() does not need to open a
     # real connection to fetch SERVERPROPERTY('ProductVersion').
-    MSSQLWrapper._known_versions["mssql_test"] = 2025
-    MSSQLWrapper._known_azures["mssql_test"] = False
-    return MSSQLWrapper(_MSSQL_SETTINGS, "mssql_test")
+    MSSQLWrapper._known_versions["mssql_test"] = 2025  # type: ignore[attr-defined]
+    MSSQLWrapper._known_azures["mssql_test"] = False  # type: ignore[attr-defined]
+    return MSSQLWrapper(_MSSQL_SETTINGS, "mssql_test")  # type: ignore[call-arg]
 
 
 def _compile(filter_string, connection):
@@ -76,6 +82,7 @@ def _compile(filter_string, connection):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(not HAS_MSSQL, reason="mssql-django not installed")
 class TestSmartFilterSQLMssql:
     """Scalar fact paths compile to JSON extraction on MSSQL."""
 
@@ -193,6 +200,8 @@ class TestSmartFilterSQLPostgres:
 def test_print_all_sql_snapshot():
     """Run with ``pytest -s -k test_print_all_sql_snapshot`` to dump SQL for
     every interesting filter on both backends."""
+    if not HAS_MSSQL:
+        pytest.skip("mssql-django not installed")
     mssql_conn = _mssql_connection()
     pg_conn = _pg_connection()
     cases = [
