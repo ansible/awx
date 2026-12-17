@@ -212,10 +212,6 @@ MAX_EVENT_RES_DATA = 700000
 EVENT_STDOUT_MAX_BYTES_DISPLAY = 1024
 MAX_WEBSOCKET_EVENT_RATE = 30
 
-# The amount of time before a stdout file is expired and removed locally
-# Note that this can be recreated if the stdout is downloaded
-LOCAL_STDOUT_EXPIRE_TIME = 2592000
-
 # The number of processes spawned by the callback receiver to process job
 # events into the database
 JOB_EVENT_WORKERS = 4
