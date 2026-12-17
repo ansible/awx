@@ -187,7 +187,7 @@ services:
 {% endif %}
 {% if mssql_enabled|bool %}
   mssql:
-    image: mcr.microsoft.com/mssql/server:2025-latest
+    image: "{{ mssql_image }}"
     container_name: tools_mssql_1
     environment:
       ACCEPT_EULA: Y
@@ -210,7 +210,7 @@ services:
   # the AWX database (idempotently) before any awx container starts. Plays the
   # role POSTGRESQL_DATABASE plays for the postgres service.
   mssql_init:
-    image: mcr.microsoft.com/mssql/server:2025-latest
+    image: "{{ mssql_image }}"
     container_name: tools_mssql_init_1
     depends_on:
       mssql:

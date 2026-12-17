@@ -23,6 +23,7 @@ localhost ansible_connection=local ansible_python_interpreter="/usr/bin/env pyth
 # The container accepts Microsoft's EULA on your behalf; the post-migrate
 # receiver provisions Service Broker + RCSI automatically on first migrate.
 # mssql_enabled=false
+# mssql_image="mcr.microsoft.com/mssql/server:2022-latest"  # Apple Silicon: 2025 aborts under emulation
 # mssql_sa_password="YourStrong!Passw0rd"
 # mssql_port=1433
 # mssql_collation="Latin1_General_100_CS_AS"
