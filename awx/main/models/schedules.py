@@ -330,29 +330,28 @@ class Schedule(PrimordialModel, LaunchTimeConfig):
         return rejected_value != template_value
 
     def _fields_no_longer_prompted(self, errors, rejected):
-        """Names of schedule prompts the template no longer accepts."""
-        not_prompted = str(_('Field is not configured to prompt on launch.'))
-        extra_vars_message = str(
-            _(
-                'Variables {list_of_keys} are not allowed on launch. Check the Prompt on Launch setting '
-                'on the {model_name} to include Extra Variables.'
-            )
-        )
-        prefix, rest = extra_vars_message.split('{list_of_keys}', 1)
-        suffix = rest.split('{model_name}', 1)[-1]
+        """Names of saved schedule prompts the template will no longer apply.
+
+        Prompting is decided from the template's ask-on-launch flags. Extra
+        variables also require the structured ``extra_vars`` error, so a survey
+        validation failure is not reported as an ignored prompt. An omitted
+        schedule value never reaches ``rejected``. An explicit empty string does.
+        """
+        template = self.unified_job_template
+        ask_mapping = template.get_ask_mapping()
         field_names = []
-        for field_name, error in errors.items():
-            if field_name in ('passwords_needed_to_start', 'resources_needed_to_start', 'variables_needed_to_start'):
+        for field_name, rejected_value in rejected.items():
+            ask_field = ask_mapping.get(field_name)
+            if not ask_field or getattr(template, ask_field, False):
                 continue
-            text = error[0] if isinstance(error, (list, tuple)) and error else error
-            text = str(text)
-            is_prompt_off = text == not_prompted or (field_name == 'extra_vars' and text.startswith(prefix) and text.endswith(suffix))
-            if is_prompt_off and self._saved_prompt_differs(field_name, rejected.get(field_name)):
+            if field_name == 'extra_vars' and 'extra_vars' not in errors:
+                continue
+            if self._saved_prompt_differs(field_name, rejected_value):
                 field_names.append(field_name)
         return field_names
 
-    def _blocked_prompt_explanation(self, rejected, field_names):
-        """Explain which saved schedule prompts can no longer be applied."""
+    def _ignored_prompt_explanation(self, rejected, field_names):
+        """Explain which saved schedule prompts were not applied."""
         template = self.unified_job_template
         hidden_keys = set(getattr(self, 'survey_passwords', {}) or {})
         details = []
@@ -364,39 +363,52 @@ class Schedule(PrimordialModel, LaunchTimeConfig):
             else:
                 template_value = getattr(template, field_name, None)
             details.append(
-                gettext('{field}: schedule "{schedule_value}", job template "{template_value}"').format(
+                gettext('{field}: "{schedule_value}" (schedule), "{template_value}" (job template)').format(
                     field=field_name,
                     schedule_value=self._prompt_value_text(rejected_value, hidden_keys),
                     template_value=self._prompt_value_text(template_value, hidden_keys),
                 )
             )
         return gettext(
-            'Scheduled job was not run. Schedule "{schedule}" saved launch-time values that job template "{template}" '
-            'is no longer set to prompt for. The job was not started, so the job template values were kept.\n{details}'
+            'Schedule "{schedule}" saved a prompt on launch that job template "{template}" no longer asks for. '
+            'Those values were not applied.\n{details}'
         ).format(
             schedule=self.name,
             template=getattr(template, 'name', ''),
             details='\n'.join(details),
         )
 
+    def ignored_prompt_explanation(self):
+        """Notice for saved prompts this template will no longer apply, or ''."""
+        template = self.unified_job_template
+        if template is None or not hasattr(template, 'get_ask_mapping'):
+            return ''
+        try:
+            job_kwargs = self.get_job_kwargs()
+        except Exception:
+            logger.exception('Could not check saved prompts for schedule %s', self.pk)
+            return ''
+        return job_kwargs.get('_ignored_prompt_explanation', '')
+
     def get_job_kwargs(self):
         config_data = self.prompts_dict()
         job_kwargs, rejected, errors = self.unified_job_template._accept_or_ignore_job_kwargs(**config_data)
         if errors:
             logger.info('Errors creating scheduled job: {}'.format(errors))
-        # A saved prompt that the template no longer accepts would otherwise be dropped
-        # and the job would silently run with the template value.
-        blocked_fields = self._fields_no_longer_prompted(errors, rejected)
-        if blocked_fields:
-            job_kwargs['_blocked_explanation'] = self._blocked_prompt_explanation(rejected, blocked_fields)
+        # A saved prompt that the template no longer accepts is dropped. Record
+        # it so the job can tell the user which schedule value was not applied.
+        ignored_fields = self._fields_no_longer_prompted(errors, rejected)
+        if ignored_fields:
+            job_kwargs['_ignored_prompt_explanation'] = self._ignored_prompt_explanation(rejected, ignored_fields)
         job_kwargs['_eager_fields'] = {'launch_type': 'scheduled', 'schedule': self}
         return job_kwargs
 
-    def _write_blocked_job_output(self, job, explanation):
-        """Put the refusal message in the job output pane.
+    def _write_ignored_prompt_output(self, job, explanation):
+        """Put the ignored-prompt notice in the job output pane.
 
-        That pane is rendered from job events. A job that never starts has no
-        events, so the output stays blank unless one is recorded here.
+        Output is rendered from job events. ``counter`` 0 stays out of the
+        playbook event counters, which start at 1. ``emitted_events`` includes
+        this row so the run's event total still matches the saved events.
         """
         from django.db import connection
 
@@ -410,16 +422,16 @@ class Schedule(PrimordialModel, LaunchTimeConfig):
             return
         if event_cls not in (JobEvent, UnpartitionedJobEvent):
             return
-        # Playbook jobs never reach pre_run, which is what normally creates the
-        # hourly job-event partition. Inserting an event without it fails.
+        # The playbook run creates the hourly partition in pre_run. This event
+        # is written first, so create it here when the database is partitioned.
         if connection.vendor == 'postgresql':
             create_partition(event_cls._meta.db_table, start=job.created)
         event_cls.objects.create(
             **{
                 event_cls.JOB_REFERENCE: job.id,
-                'event': 'error',
-                'failed': True,
-                'counter': 1,
+                'event': 'warning',
+                'failed': False,
+                'counter': 0,
                 'stdout': text,
                 'start_line': 0,
                 'end_line': text.count('\n'),
@@ -434,21 +446,19 @@ class Schedule(PrimordialModel, LaunchTimeConfig):
     def create_scheduled_job(self):
         """Create the unified job for this schedule.
 
-        Returns (job, start). ``start`` is False when the job was saved in an
-        error state and must not be started. This happens when the schedule
-        still stores a prompt that the template will no longer accept.
+        Returns (job, start). ``start`` is True so the scheduler starts the job.
+        When the schedule still stores a prompt the template will no longer
+        accept, the job runs with the template value and records that the saved
+        value was not applied.
         """
         job_kwargs = self.get_job_kwargs()
-        blocked_explanation = job_kwargs.pop('_blocked_explanation', None)
+        ignored_explanation = job_kwargs.pop('_ignored_prompt_explanation', None)
         job = self.unified_job_template.create_unified_job(**job_kwargs)
-        if blocked_explanation:
-            logger.warning('Not starting scheduled job from schedule %s: %s', self.pk, blocked_explanation)
-            job.status = 'error'
-            job.job_explanation = blocked_explanation
-            job.save(update_fields=['status', 'job_explanation'])
-            self._write_blocked_job_output(job, blocked_explanation)
-            job.websocket_emit_status('error')
-            return job, False
+        if ignored_explanation:
+            logger.warning('Scheduled job from schedule %s did not apply saved prompts: %s', self.pk, ignored_explanation)
+            job.job_explanation = ignored_explanation
+            job.save(update_fields=['job_explanation'])
+            self._write_ignored_prompt_output(job, ignored_explanation)
         return job, True
 
     def get_end_date(ruleset):
