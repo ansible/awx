@@ -168,7 +168,7 @@ def test_org_credential_can_copy_query_budget(role_name, alice, org_credential):
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("role_name", ["credential_admin_role", "auditor_role"])
-def test_credential_list_capabilities_query_slope(role_name, get, alice, organization, credentialtype_ssh):
+def test_credential_list_capabilities_query_slope(role_name, get, alice, organization, credentialtype_ssh, settings):
     """Each extra credential on the list view costs at most 3 queries.
 
     user_capabilities.copy is not prefetched for credentials, so it is paid per
@@ -183,6 +183,9 @@ def test_credential_list_capabilities_query_slope(role_name, get, alice, organiz
     def list_query_count(total):
         for i in range(Credential.objects.count(), total):
             Credential.objects.create(name=f'cred-{i}', organization=organization, credential_type=credentialtype_ssh)
+        # Request initialization reads this setting. Warm the settings cache before
+        # each capture so an expiry between requests doesn't count the reload as per-row work.
+        _ = settings.PROXY_IP_ALLOWED_LIST
         with CaptureQueriesContext(connection) as ctx:
             assert get(url, alice, expect=200).data['count'] == total
         return len(ctx)
