@@ -67,6 +67,10 @@ jobs:
             command: /start_tests.sh test_coverage
             coverage-upload-name: ""
           - name: api-migrations
+            command: /start_tests.sh test_migrations MIGRATION_TEST_SETTINGS=awx.main.tests.postgres_settings
+            docker-args: --network host
+            coverage-upload-name: ""
+          - name: api-migrations-sqlite
             command: /start_tests.sh test_migrations
             coverage-upload-name: ""
           - name: api-lint
@@ -75,6 +79,21 @@ jobs:
           - name: awx-collection
             command: /start_tests.sh test_collection_all
             coverage-upload-name: "awx-collection"
+
+    services:
+      postgres:
+        image: ${{ matrix.tests.name == 'api-migrations' && 'postgres:15' || '' }}
+        env:
+          POSTGRES_USER: awx
+          POSTGRES_PASSWORD: awx
+          POSTGRES_DB: awx_migrations
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U awx -d awx_migrations"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
 
     steps:
       - uses: actions/checkout@v4
@@ -90,7 +109,7 @@ jobs:
       - name: Run check ${{ matrix.tests.name }}
         id: make-run
         run: >-
-          AWX_DOCKER_ARGS='-e GITHUB_ACTIONS -e GITHUB_OUTPUT -v "${GITHUB_OUTPUT}:${GITHUB_OUTPUT}:rw,Z"'
+          AWX_DOCKER_ARGS='${{ matrix.tests.docker-args }} -e GITHUB_ACTIONS -e GITHUB_OUTPUT -v "${GITHUB_OUTPUT}:${GITHUB_OUTPUT}:rw,Z"'
           AWX_DOCKER_CMD='${{ matrix.tests.command }}'
           make docker-runner
 
@@ -179,6 +198,62 @@ jobs:
             ${{ matrix.tests.coverage-upload-name || 'awx' }}
           test-result-files: >-
             ${{ steps.make-run.outputs.test-result-files }}
+
+  api-migrations-mssql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      awx_ci_mssql:
+        image: mcr.microsoft.com/mssql/server:2025-latest
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: YourStrong!Passw0rd
+        ports:
+          - 1433:1433
+        options: --name awx_ci_mssql
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          show-progress: false
+
+      - name: Build awx_devel image for running checks
+        uses: ./.github/actions/awx_devel_image
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          private-github-key: ${{ secrets.PRIVATE_GITHUB_KEY }}
+
+      - name: Wait for SQL Server to accept connections
+        run: >-
+          timeout 120 bash -c
+          'until docker exec awx_ci_mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -Q "SELECT 1" -b > /dev/null 2>&1; do sleep 2; done'
+          && echo "SQL Server is ready"
+        env:
+          MSSQL_SA_PASSWORD: YourStrong!Passw0rd
+
+      - name: Run migration journey against SQL Server
+        run: >-
+          make mssql-test
+          TESTS="-p no:cacheprovider --migrations -m migration_test --create-db -n 0 awx/main/tests/functional/test_migrations.py"
+        env:
+          MSSQL_SA_PASSWORD: YourStrong!Passw0rd
+          AWX_TEST_DB_PORT: '1433'
+          PYTEST_ADDOPTS: >-
+            --cov --cov-report=xml:reports/coverage.xml
+            --junitxml=reports/junit.xml
+
+      - name: Restore artifact ownership after the root container
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" reports
+
+      - name: Upload test artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-migrations-mssql-artifacts
+          path: |
+            reports/coverage.xml
+            reports/junit.xml
+          retention-days: 5
 
   mssql-test:
     runs-on: ubuntu-latest
