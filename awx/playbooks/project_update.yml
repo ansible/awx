@@ -232,6 +232,8 @@
           ansible.builtin.stat:
             path: "{{ item }}"
             checksum_algorithm: sha256
+            # Follow symlinks: stat of a symlink itself has no checksum, which would fail the hash task below
+            follow: true
             get_attributes: false
             get_mime: false
           register: req_files_stat
