@@ -191,7 +191,7 @@ services:
     container_name: tools_mssql_1
     environment:
       ACCEPT_EULA: Y
-      MSSQL_SA_PASSWORD: "{{ mssql_sa_password }}"
+      MSSQL_SA_PASSWORD: {{ mssql_sa_password | replace('$', '$$') | to_json }}
       MSSQL_COLLATION: "{{ mssql_collation }}"
     volumes:
       - "mssql_data:/var/opt/mssql"
@@ -216,7 +216,7 @@ services:
       mssql:
         condition: service_healthy
     environment:
-      SQLCMDPASSWORD: "{{ mssql_sa_password }}"
+      SQLCMDPASSWORD: {{ mssql_sa_password | replace('$', '$$') | to_json }}
     entrypoint: ["/opt/mssql-tools18/bin/sqlcmd", "-C", "-S", "mssql", "-U", "sa", "-b",
                  "-Q", "IF DB_ID('{{ mssql_database }}') IS NULL CREATE DATABASE [{{ mssql_database }}]"]
     networks:

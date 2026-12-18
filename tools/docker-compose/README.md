@@ -489,3 +489,32 @@ Notes and caveats:
   therefore match values that differ only in trailing spaces, and unique
   indexes reject names that differ from existing ones only in trailing
   spaces. `LIKE` comparisons never pad; stored data is unaffected.
+
+### Known gaps found by end-to-end testing
+
+The profile exists so these can be found and fixed incrementally. Found on
+this profile with `mssql_image=mcr.microsoft.com/mssql/server:2022-latest`
+(arm64 host; `2025-latest` aborts under Rosetta) — see ansible/awx#16871:
+
+- `awx-cache-clear` and `awx-rsyslog-configurer` crash-loop: both still call
+  `pg_bus_conn().listen()` (`Could not find stored procedure 'LISTEN'`). This
+  also leaves the rsyslog config at mode 664 (`test_rsyslog_config_readable`).
+- Jobs fail in `pre_run_hook` until event partitioning lands for SQL Server
+  (#16833); `awx.main.utils.common.table_exists` is still PostgreSQL-only, and
+  `cleanup_jobs` queries `pg_inherits`.
+- `mssql-python` enables connection pooling on first connect and is not
+  fork-aware, so `connection.close()` before a fork leaves the pooled socket
+  shared with the child (`TCP Provider: Error code 0x2746`); this hangs
+  `live/tests/test_host_update_contention.py`. `mssql_python.pooling(enabled=False)`
+  avoids it.
+- With pooling off, concurrent `bulk_update_sorted_by_id` on hosts deadlocks
+  (one worker is chosen as deadlock victim); id ordering is not sufficient on
+  SQL Server.
+- DAB only warns on a non-`Latin1_General_100_CS_AS` database collation.
+- Forked callback workers keep the parent's ODBC `APP=` name (only
+  `OPTIONS['application_name']` is updated after fork).
+- Live tests that assume PostgreSQL: `test_partitions.py` (`pg_indexes`,
+  `table_exists`) and `test_smart_inventory.py::test_list_fact_search` (JSON
+  `contains`).
+- The dev SA password is a fixed default and port 1433 is published on all
+  interfaces; the postgres profile generates a per-install password.

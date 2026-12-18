@@ -3,9 +3,9 @@ DATABASES = {
     'default': {
         'ATOMIC_REQUESTS': True,
         'ENGINE': 'ansible_base.backends.mssql',
-        'NAME': "{{ mssql_database }}",
+        'NAME': {{ mssql_database | to_json }},
         'USER': 'sa',
-        'PASSWORD': "{{ mssql_sa_password }}",
+        'PASSWORD': {{ mssql_sa_password | to_json }},
         'HOST': "mssql",
         # The in-network container port; mssql_port is only the port
         # published to the host.

@@ -57,8 +57,10 @@ def db_requirement_violations() -> Optional[str]:
 
         return None
     elif is_mssql(connection):
-        # SQL Server tech preview (AAP-98734): DAB's connection-time
-        # collation check is the mssql equivalent of the PG version floor.
+        # SQL Server tech preview (AAP-98734), not yet supported for real
+        # deployments: admitted so the stack can be exercised end to end. No
+        # floor is enforced here; DAB's connection-time collation check only
+        # logs a warning when the database is not Latin1_General_100_CS_AS.
         return None
     else:
         if MODE == 'production':
