@@ -452,3 +452,69 @@ OTEL=true GRAFANA=true LOKI=true PROMETHEUS=true make docker-compose
 This will start the sidecar container `tools_otel_1` and configure AWX logging to send to it. The OpenTelemetry Collector is configured to export logs to Loki. Grafana is configured with Loki as a datasource. AWX logs can be viewed in Grafana.
 
 `http://localhost:3001` grafana
+
+## Running AWX on SQL Server (tech preview)
+
+The development environment can run the full AWX stack against SQL Server 2025
+instead of PostgreSQL (AAP-98734, technology preview).
+
+1. Edit `tools/docker-compose/inventory`:
+
+   ```
+   mssql_enabled=true
+   mssql_sa_password="YourStrong!Passw0rd"
+   ```
+
+2. Run `make docker-compose` as usual. The stack starts a SQL Server 2025
+   container (`mcr.microsoft.com/mssql/server:2025-latest`) with the required
+   case-sensitive collation (`Latin1_General_100_CS_AS`) — starting the
+   container accepts Microsoft's SQL Server EULA on your behalf — and renders
+   the DAB SQL Server backend (`ansible_base.backends.mssql`) into
+   `database.py`.
+
+3. Migrations run as part of the normal startup. The post-migrate receiver
+   provisions the dispatcherd Service Broker objects and enables
+   `READ_COMMITTED_SNAPSHOT` automatically; no manual steps are required.
+
+Notes and caveats:
+
+- The technology preview targets fresh installs; migrating an existing
+  PostgreSQL dataset to SQL Server is not supported.
+- Known limitations of the preview (documented on the series PRs): project
+  updates are not retained on SQL Server by `cleanup_jobs` until a
+  concurrency-safe implementation lands, some JSON filter shapes remain
+  PostgreSQL-only, and analytics table exports are skipped on SQL Server.
+- T-SQL string comparison is ANSI-padded: `'a'` equals `'a   '` in `=`
+  comparisons (including `JSON_VALUE` output), exact-match filters can
+  therefore match values that differ only in trailing spaces, and unique
+  indexes reject names that differ from existing ones only in trailing
+  spaces. `LIKE` comparisons never pad; stored data is unaffected.
+
+### Known gaps found by end-to-end testing
+
+The profile exists so these can be found and fixed incrementally. Found on
+this profile with `mssql_image=mcr.microsoft.com/mssql/server:2022-latest`
+(arm64 host; `2025-latest` aborts under Rosetta) — see ansible/awx#16871:
+
+- `awx-cache-clear` and `awx-rsyslog-configurer` crash-loop: both still call
+  `pg_bus_conn().listen()` (`Could not find stored procedure 'LISTEN'`). This
+  also leaves the rsyslog config at mode 664 (`test_rsyslog_config_readable`).
+- Jobs fail in `pre_run_hook` until event partitioning lands for SQL Server
+  (#16833); `awx.main.utils.common.table_exists` is still PostgreSQL-only, and
+  `cleanup_jobs` queries `pg_inherits`.
+- `mssql-python` enables connection pooling on first connect and is not
+  fork-aware, so `connection.close()` before a fork leaves the pooled socket
+  shared with the child (`TCP Provider: Error code 0x2746`); this hangs
+  `live/tests/test_host_update_contention.py`. `mssql_python.pooling(enabled=False)`
+  avoids it.
+- With pooling off, concurrent `bulk_update_sorted_by_id` on hosts deadlocks
+  (one worker is chosen as deadlock victim); id ordering is not sufficient on
+  SQL Server.
+- DAB only warns on a non-`Latin1_General_100_CS_AS` database collation.
+- Forked callback workers keep the parent's ODBC `APP=` name (only
+  `OPTIONS['application_name']` is updated after fork).
+- Live tests that assume PostgreSQL: `test_partitions.py` (`pg_indexes`,
+  `table_exists`) and `test_smart_inventory.py::test_list_fact_search` (JSON
+  `contains`).
+- The dev SA password is a fixed default and port 1433 is published on all
+  interfaces; the postgres profile generates a per-install password.
