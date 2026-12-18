@@ -551,7 +551,7 @@ def _future_schedule(job_template, name, inventory=None):
 
 
 @pytest.mark.django_db
-def test_scheduled_job_errors_when_saved_inventory_no_longer_prompts(job_template, inventory):
+def test_scheduled_job_runs_when_saved_inventory_no_longer_prompts(job_template, inventory):
     other = Inventory.objects.create(name='schedule-inv', organization=inventory.organization)
     job_template.inventory = None
     job_template.ask_inventory_on_launch = True
@@ -564,18 +564,19 @@ def test_scheduled_job_errors_when_saved_inventory_no_longer_prompts(job_templat
 
     job, start = schedule.create_scheduled_job()
 
-    assert start is False
-    assert job.status == 'error'
-    assert job.failed is True
-    assert job.finished is not None
+    assert start is True
+    assert job.status == 'new'
+    assert job.failed is False
     assert 'schedule-inv' in job.job_explanation
     assert inventory.name in job.job_explanation
-    assert 'was not run' in job.job_explanation
+    assert 'not applied' in job.job_explanation
+    assert 'prompt on launch' in job.job_explanation
     assert job.inventory_id == inventory.id
     assert job.emitted_events == 1
     event = job.job_events.get()
-    assert event.event == 'error'
-    assert event.failed is True
+    assert event.event == 'warning'
+    assert event.failed is False
+    assert event.counter == 0
     assert 'schedule-inv' in event.stdout
     assert inventory.name in event.stdout
 
@@ -626,15 +627,17 @@ def test_scheduled_job_uses_prompted_inventory(job_template, inventory):
     assert job.inventory_id == other.id
 
 
-def _assert_blocked(job, start, schedule_value, template_value):
-    assert start is False
-    assert job.status == 'error'
-    assert job.failed is True
-    assert 'was not run' in job.job_explanation
+def _assert_ignored_prompt(job, start, schedule_value, template_value):
+    assert start is True
+    assert job.status == 'new'
+    assert job.failed is False
+    assert 'not applied' in job.job_explanation
+    assert 'prompt on launch' in job.job_explanation
     assert str(schedule_value) in job.job_explanation
     assert str(template_value) in job.job_explanation
     event = job.job_events.get()
-    assert event.event == 'error'
+    assert event.event == 'warning'
+    assert event.failed is False
     assert str(schedule_value) in event.stdout
 
 
@@ -654,7 +657,7 @@ def _assert_blocked(job, start, schedule_value, template_value):
         ('scm_branch', 'ask_scm_branch_on_launch', 'feature', 'main'),
     ],
 )
-def test_scheduled_job_errors_when_saved_prompt_no_longer_prompts(job_template, inventory, field_name, ask_field, schedule_value, template_value):
+def test_scheduled_job_runs_when_saved_prompt_no_longer_prompts(job_template, inventory, field_name, ask_field, schedule_value, template_value):
     setattr(job_template, ask_field, True)
     setattr(job_template, field_name, template_value)
     job_template.save()
@@ -667,7 +670,7 @@ def test_scheduled_job_errors_when_saved_prompt_no_longer_prompts(job_template, 
 
     job, start = schedule.create_scheduled_job()
 
-    _assert_blocked(job, start, schedule_value, template_value if template_value != '' else 'none')
+    _assert_ignored_prompt(job, start, schedule_value, template_value if template_value != '' else 'none')
     assert getattr(job, field_name) == template_value
 
 
@@ -705,7 +708,7 @@ def test_scheduled_job_uses_prompted_limit(job_template, inventory):
 
 
 @pytest.mark.django_db
-def test_scheduled_job_errors_when_saved_credential_no_longer_prompts(job_template, inventory, machine_credential, credentialtype_ssh):
+def test_scheduled_job_runs_when_saved_credential_no_longer_prompts(job_template, inventory, machine_credential, credentialtype_ssh):
     schedule_cred = Credential.objects.create(
         credential_type=credentialtype_ssh, name='schedule-cred', inputs={'username': 'schedule', 'password': 'secret'}
     )
@@ -720,7 +723,7 @@ def test_scheduled_job_errors_when_saved_credential_no_longer_prompts(job_templa
 
     job, start = schedule.create_scheduled_job()
 
-    _assert_blocked(job, start, 'schedule-cred', machine_credential.name)
+    _assert_ignored_prompt(job, start, 'schedule-cred', machine_credential.name)
     assert set(job.credentials.values_list('name', flat=True)) == {machine_credential.name}
 
 
@@ -740,7 +743,7 @@ def test_scheduled_job_starts_when_saved_credential_matches_template(job_templat
 
 
 @pytest.mark.django_db
-def test_scheduled_job_errors_when_saved_extra_vars_no_longer_prompt(job_template, inventory):
+def test_scheduled_job_runs_when_saved_extra_vars_no_longer_prompt(job_template, inventory):
     job_template.ask_variables_on_launch = True
     job_template.extra_vars = {'env': 'prod'}
     job_template.save()
@@ -753,11 +756,11 @@ def test_scheduled_job_errors_when_saved_extra_vars_no_longer_prompt(job_templat
 
     job, start = schedule.create_scheduled_job()
 
-    _assert_blocked(job, start, 'env=dev', 'env=prod')
+    _assert_ignored_prompt(job, start, 'env=dev', 'env=prod')
 
 
 @pytest.mark.django_db
-def test_scheduled_job_errors_when_survey_answer_is_no_longer_accepted(job_template, inventory):
+def test_scheduled_job_runs_when_survey_answer_is_no_longer_accepted(job_template, inventory):
     job_template.survey_enabled = True
     job_template.survey_spec = {
         'name': 'survey',
@@ -775,7 +778,7 @@ def test_scheduled_job_errors_when_survey_answer_is_no_longer_accepted(job_templ
 
     job, start = schedule.create_scheduled_job()
 
-    _assert_blocked(job, start, 'target=dev', 'target=none')
+    _assert_ignored_prompt(job, start, 'target=dev', 'target=none')
 
 
 @pytest.mark.django_db
@@ -795,7 +798,7 @@ def test_scheduled_job_starts_when_saved_extra_vars_match_template(job_template,
 
 
 @pytest.mark.django_db
-def test_scheduled_job_errors_when_saved_labels_no_longer_prompt(job_template, inventory):
+def test_scheduled_job_runs_when_saved_labels_no_longer_prompt(job_template, inventory):
     schedule_label = Label.objects.create(name='schedule-label', organization=inventory.organization)
     template_label = Label.objects.create(name='template-label', organization=inventory.organization)
     job_template.ask_labels_on_launch = True
@@ -809,7 +812,7 @@ def test_scheduled_job_errors_when_saved_labels_no_longer_prompt(job_template, i
 
     job, start = schedule.create_scheduled_job()
 
-    _assert_blocked(job, start, 'schedule-label', 'template-label')
+    _assert_ignored_prompt(job, start, 'schedule-label', 'template-label')
 
 
 @pytest.mark.django_db
@@ -826,3 +829,64 @@ def test_scheduled_job_starts_when_saved_labels_match_template(job_template, inv
     assert start is True
     assert job.status == 'new'
     assert job.job_explanation == ''
+
+
+@pytest.mark.django_db
+def test_scheduled_job_notes_explicit_empty_limit(job_template, inventory):
+    job_template.ask_limit_on_launch = True
+    job_template.limit = 'web'
+    job_template.save()
+    schedule = _future_schedule(job_template, 'empty-limit', inventory=inventory)
+    schedule.limit = ''
+    schedule.save()
+
+    job_template.ask_limit_on_launch = False
+    job_template.save()
+
+    job, start = schedule.create_scheduled_job()
+
+    _assert_ignored_prompt(job, start, 'none', 'web')
+    assert job.limit == 'web'
+
+
+@pytest.mark.django_db
+def test_scheduled_job_starts_when_schedule_limit_is_unset(job_template, inventory):
+    job_template.ask_limit_on_launch = False
+    job_template.limit = 'web'
+    job_template.save()
+    schedule = _future_schedule(job_template, 'unset-limit', inventory=inventory)
+
+    job, start = schedule.create_scheduled_job()
+
+    assert start is True
+    assert job.status == 'new'
+    assert job.job_explanation == ''
+    assert job.limit == 'web'
+    assert job.job_events.count() == 0
+
+
+@pytest.mark.django_db
+def test_scheduled_job_keeps_ignored_prompt_notice_after_pre_start(job_template, inventory):
+    other = Inventory.objects.create(name='schedule-inv', organization=inventory.organization)
+    job_template.inventory = None
+    job_template.ask_inventory_on_launch = True
+    job_template.save()
+    schedule = _future_schedule(job_template, 'override-inv-prestart', inventory=other)
+
+    job_template.ask_inventory_on_launch = False
+    job_template.inventory = inventory
+    job_template.save()
+
+    job, start = schedule.create_scheduled_job()
+    job.status = 'waiting'
+    job.job_explanation = 'waiting for job-1 to finish'
+    job.save(update_fields=['status', 'job_explanation'])
+
+    started, _opts = job.pre_start()
+
+    assert start is True
+    assert started is True
+    assert 'not applied' in job.job_explanation
+    assert 'prompt on launch' in job.job_explanation
+    assert 'schedule-inv' in job.job_explanation
+    assert inventory.name in job.job_explanation
