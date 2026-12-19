@@ -276,10 +276,11 @@ class BaseAccess(object):
 
     def can_copy_related(self, obj):
         """
-        can_copy_related() should only be used to check if the user have access to related
-        many to many credentials in when copying the object. It does not check if the user
-        has permission for any other related objects. Therefore, when checking if the user
-        can copy an object, it should always be used in conjunction with can_add()
+        can_copy_related() checks what copying obj needs beyond can_add() of the new
+        object's data, such as use of a job template's many to many credentials, or an
+        organization on a credential. It does not check the related objects that can_add()
+        checks. Therefore, when checking if the user can copy an object, it should always
+        be used in conjunction with can_add()
         """
         return True
 
@@ -1123,34 +1124,25 @@ class CredentialAccess(BaseAccess):
     @check_superuser
     def can_add(self, data):
         """
-        Determine if the user can create a credential from the given data.
-
-        Accepts either raw field data (user, team, organization keys) or a
-        reference object (the source credential on a copy). When a
-        reference_obj is provided, the copy can only inherit organization
-        ownership, because user and team are write-only fields that are not
-        stored on the credential itself.
+        Creating a credential in an organization requires credential admin
+        rights there. The create serializers check their write-only user and
+        team fields and require one owner, so that is not repeated here.
         """
         if not data:  # So the browseable API will work
             return True
-        if data and data.get('user', None):
-            user_obj = get_object_from_data('user', User, data)
-            if not bool(self.user == user_obj or UserAccess(self.user).can_admin(user_obj, None, check_setting=False)):
-                return False
-        if data and data.get('team', None):
-            team_obj = get_object_from_data('team', Team, data)
-            if not check_user_access(self.user, Team, 'change', team_obj, None):
-                return False
-        if not self.check_related('organization', Organization, data, role_field='credential_admin_role'):
-            return False
-        reference_obj = data.get('reference_obj', None)
-        if reference_obj:
-            has_owner = reference_obj.organization_id is not None
-        else:
-            has_owner = any(data.get(key, None) for key in ('user', 'team', 'organization'))
-        if not has_owner:
-            return False  # you have to provide 1 owner field
-        return True
+        return self.check_related('organization', Organization, data, role_field='credential_admin_role')
+
+    def can_copy(self, obj):
+        # The copy endpoint checks can_add and can_copy_related, so user_capabilities.copy checks both too
+        return super().can_copy(obj) and self.can_copy_related(obj)
+
+    @check_superuser
+    def can_copy_related(self, obj):
+        """
+        A copy keeps the source's organization and no other owner, so only
+        superusers can copy a credential that has no organization.
+        """
+        return obj.organization_id is not None
 
     @check_superuser
     def can_use(self, obj):

@@ -277,6 +277,17 @@ def test_credential_copy(post, get, machine_credential, credentialtype_ssh, admi
 
 
 @pytest.mark.django_db
+def test_credential_without_org_copy_denied(post, get, credential, alice):
+    """A copy keeps only the organization, so even an admin of a credential
+    without one cannot copy it; the copy endpoint and user_capabilities agree"""
+    credential.admin_role.members.add(alice)
+    assert get(reverse('api:credential_copy', kwargs={'pk': credential.pk}), alice, expect=200).data['can_copy'] is False
+    detail = get(reverse('api:credential_detail', kwargs={'pk': credential.pk}), alice, expect=200).data
+    assert detail['summary_fields']['user_capabilities']['copy'] is False
+    post(reverse('api:credential_copy', kwargs={'pk': credential.pk}), {'name': 'copied-by-alice'}, alice, expect=403)
+
+
+@pytest.mark.django_db
 def test_org_credential_copy_rbac(post, get, org_credential, alice):
     """Org member alone is denied copy; org credential_admin_role grants it.
 

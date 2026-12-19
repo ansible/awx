@@ -110,6 +110,23 @@ def test_create_user_credential_via_user_credentials_list_xfail(post, alice, bob
     assert response.status_code == 403
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize('manage_org_auth', [True, False])
+def test_org_admin_creates_user_credential_for_org_member(setup_managed_roles, post, org_admin, org_member, credentialtype_ssh, settings, manage_org_auth):
+    """The user field checks admin of that user whatever MANAGE_ORGANIZATION_AUTH is"""
+    settings.MANAGE_ORGANIZATION_AUTH = manage_org_auth
+    params = {'credential_type': credentialtype_ssh.pk, 'inputs': {'username': 'someusername'}, 'user': org_member.id, 'name': 'Some name'}
+    response = post(reverse('api:credential_list'), params, org_admin, expect=201)
+    assert org_member in Credential.objects.get(pk=response.data['id']).admin_role
+
+
+@pytest.mark.django_db
+def test_create_credential_without_owner_is_invalid(post, alice, credentialtype_ssh):
+    params = {'credential_type': credentialtype_ssh.pk, 'inputs': {'username': 'someusername'}, 'name': 'Some name'}
+    response = post(reverse('api:credential_list'), params, alice, expect=400)
+    assert 'organization' in str(response.data)
+
+
 #
 # team credential creation
 #
@@ -175,6 +192,16 @@ def test_create_team_credential_by_team_member_xfail(post, team, organization, a
     }
     response = post(reverse('api:credential_list'), params, team_member)
     assert response.status_code == 403
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('url_name', ['api:credential_list', 'api:team_credentials_list'])
+def test_create_team_credential_without_team_change_xfail(post, team, team_member, credentialtype_ssh, url_name):
+    """The team field is checked by the serializer when no organization is given"""
+    params = {'credential_type': credentialtype_ssh.pk, 'inputs': {'username': 'someusername'}, 'team': team.id, 'name': 'Some name'}
+    url = reverse(url_name, kwargs={'pk': team.pk}) if url_name == 'api:team_credentials_list' else reverse(url_name)
+    post(url, params, team_member, expect=403)
+    assert not Credential.objects.filter(name='Some name').exists()
 
 
 #

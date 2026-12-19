@@ -1,7 +1,5 @@
 import pytest
 
-from unittest import mock
-
 from awx.api.versioning import reverse
 from awx.main.access import CredentialAccess
 from awx.main.models.credential import Credential
@@ -37,18 +35,17 @@ def test_credential_access_superuser():
 
 
 @pytest.mark.django_db
-def test_credential_access_self(rando):
-    access = CredentialAccess(rando)
-    assert access.can_add({'user': rando.pk})
+def test_credential_add_without_organization(rando):
+    """Owner fields other than organization belong to the create serializers, not access"""
+    assert CredentialAccess(rando).can_add({'name': 'New credential.'})
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize('ext_auth', [True, False])
-def test_credential_access_org_user(org_member, org_admin, ext_auth):
-    access = CredentialAccess(org_admin)
-    with mock.patch('awx.main.access.settings') as settings_mock:
-        settings_mock.MANAGE_ORGANIZATION_AUTH = ext_auth
-        assert access.can_add({'user': org_member.pk})
+def test_credential_add_requires_org_credential_admin(rando, organization):
+    access = CredentialAccess(rando)
+    assert not access.can_add({'organization': organization.pk})
+    organization.credential_admin_role.members.add(rando)
+    assert access.can_add({'organization': organization.pk})
 
 
 @pytest.mark.django_db
