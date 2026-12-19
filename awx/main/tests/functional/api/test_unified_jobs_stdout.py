@@ -182,7 +182,7 @@ def test_text_stdout_from_system_job_events(sqlite_copy, get, admin):
     job = SystemJob(created=created)
     job.save()
     for i in range(3):
-        SystemJobEvent(system_job=job, stdout='Testing {}\n'.format(i), start_line=i, job_created=created).save()
+        SystemJobEvent(system_job=job, stdout='Testing {}\n'.format(i), start_line=i, counter=i, job_created=created).save()
     url = reverse('api:system_job_detail', kwargs={'pk': job.pk})
     response = get(url, user=admin, expect=200)
     assert smart_str(response.data['result_stdout']).splitlines() == ['Testing %d' % i for i in range(3)]
@@ -216,7 +216,7 @@ def test_stdout_length_aggregate_sums_character_counts(settings):
     job = SystemJob(created=created)
     job.save()
     for line, text in enumerate(['abcd', '', 'h\u00e9llo', 'X' * 12]):  # 4 + 0 + 5 + 12 characters
-        SystemJobEvent(system_job=job, stdout=text, start_line=line, job_created=created).save()
+        SystemJobEvent(system_job=job, stdout=text, start_line=line, counter=line, job_created=created).save()
 
     # the legacy column is not present on every backend; this test is about the event aggregate
     with mock.patch.object(SystemJob, 'result_stdout_text', new_callable=mock.PropertyMock, return_value=''):
