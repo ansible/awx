@@ -105,3 +105,51 @@ first or second refspec example, then use this in a Job Template
 that prompts for `scm_branch`, then a client could launch the Job Template when
 a new pull request is created, providing the branch `pull/N/head`,
 then the Job Template would run against the provided GitHub pull request reference.
+
+## Use the launch branch for the inventory and the playbook
+
+Create a **project inventory** with the same Git project as the Job Template.
+Set **Inventory file** to a path in that repository, for example
+`inventories/qat/hosts`. Select this inventory on the template, enable **Allow
+Branch Override** on the project and **Prompt on Launch** for the template's
+**Source Control Branch**. The person launching the job enters a branch once.
+The job uses its private checkout of the resolved commit for both files. Leaving
+the prompt empty uses the template's configured branch or the project default.
+
+For example, the following inventory can be provisioned once with the AWX
+collection. A launch with `{"scm_branch": "release/green"}` reads
+`inventories/qat/hosts` and the template playbook from the same commit of
+`release/green`.
+
+```yaml
+- name: Define the inventory file used by deployment jobs
+  awx.awx.inventory:
+    name: QA from deployment branch
+    organization: Example
+    kind: project
+    inventory_project: Deployments
+    project_inventory_path: inventories/qat/hosts
+```
+
+Project inventories accept static INI and YAML inventories (including JSON
+formatted as YAML), plus adjacent `group_vars` and `host_vars` directories.
+Store host and group definitions, connections and variables in Git. Inventory
+plugins and executable inventory scripts are outside this mode. The execution
+environment evaluates the static inventory with the job's normal credentials.
+Grant project branch override and template execution rights only to users
+trusted to run code from the selected refs.
+
+A project inventory has no shared host, group or inventory source rows and
+requires no inventory sync. Ordinary SCM inventory sources retain their normal
+sync, pin and cache semantics. An existing template can switch by selecting a
+new project inventory. Manual imports, other projects and overlapping jobs
+cannot replace the private inventory file. Job events, host summaries and
+failed-host relaunches use the names observed by each job. A full relaunch
+resolves the selected ref again. Use a commit SHA when an identical revision is
+required.
+
+This mode supports unsliced AWX jobs in organizations with an unlimited host
+quota. Persistent AWX fact caching, ad hoc commands, and use as a constructed
+inventory input require shared host records. Missing or invalid inventory
+files fail the job. Paths must stay inside the checkout, and adjacent inventory
+variable directories must contain regular files and directories.

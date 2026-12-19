@@ -1,0 +1,9 @@
+---
+title: Use the job project checkout as an inventory
+type:
+  - added
+breaking: false
+summary: >-
+  Inventories can use kind=project with inventory_project and project_inventory_path.
+  Selecting this inventory on a Job Template makes the accepted scm_branch apply
+  to both the playbook and the inventory file. Each job reads its own checkout.
