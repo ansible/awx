@@ -3,6 +3,8 @@ import pytest
 from awx.api.versioning import reverse
 from awx.main.access import CredentialAccess
 from awx.main.models.credential import Credential
+from ansible_base.rbac import permission_registry
+from ansible_base.rbac.models import RoleDefinition
 from django.contrib.auth.models import User
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
@@ -187,3 +189,30 @@ def test_credential_list_capabilities_query_slope(role_name, get, alice, organiz
     list_query_count(WARMUP_ROWS)
     small, large = list_query_count(SMALL_PAGE_ROWS), list_query_count(LARGE_PAGE_ROWS)
     assert (large - small) / (LARGE_PAGE_ROWS - SMALL_PAGE_ROWS) <= LIST_QUERIES_PER_CREDENTIAL
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('credential_fixture', ['credential', 'org_credential'])
+def test_credential_delete_requires_delete_permission(request, alice, credential_fixture, setup_managed_roles):
+    credential = request.getfixturevalue(credential_fixture)
+    content_type = permission_registry.content_type_model.objects.get_for_model(Credential)
+    change_role = RoleDefinition.objects.create_from_permissions(
+        name=f'{credential_fixture}-change-only',
+        permissions=['view_credential', 'change_credential'],
+        content_type=content_type,
+    )
+    delete_role = RoleDefinition.objects.create_from_permissions(
+        name=f'{credential_fixture}-delete',
+        permissions=['view_credential', 'change_credential', 'delete_credential'],
+        content_type=content_type,
+    )
+
+    change_role.give_permission(alice, credential)
+    access = CredentialAccess(alice)
+    assert alice.has_obj_perm(credential, 'change')
+    assert not alice.has_obj_perm(credential, 'delete')
+    assert not access.can_delete(credential)
+
+    delete_role.give_permission(alice, credential)
+    assert alice.has_obj_perm(credential, 'delete')
+    assert access.can_delete(credential)
