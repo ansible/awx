@@ -1,5 +1,5 @@
 from pathlib import Path
-from unittest.mock import patch
+from unittest import mock
 
 import pytest
 
@@ -44,6 +44,18 @@ def test_inventory_admin_needs_project_use(post, user, project):
     created = post(reverse('api:inventory_list'), data, operator, expect=201)
     assert created.data['inventory_project'] == project.pk
     assert created.data['summary_fields']['inventory_project'] == {'id': project.pk, 'name': project.name}
+
+
+def test_inventory_path_change_requires_project_use(patch, user, project_inventory):
+    operator = user('inventory-admin', False)
+    project_inventory.admin_role.members.add(operator)
+    url = reverse('api:inventory_detail', kwargs={'pk': project_inventory.pk})
+    patch(url, {'description': 'updated'}, operator, expect=200)
+    data = {'project_inventory_path': 'inventories/test/hosts'}
+    patch(url, data, operator, expect=403)
+    project_inventory.inventory_project.use_role.members.add(operator)
+    updated = patch(url, data, operator, expect=200)
+    assert updated.data['project_inventory_path'] == data['project_inventory_path']
 
 
 def test_organization_boundary(post, admin_user, project):
@@ -127,7 +139,7 @@ def test_one_launch_branch_selects_playbook_and_inventory(project, project_inven
         private = tmp_path / str(job.pk)
         (private / 'inventory').mkdir(parents=True)
         task = RunJob()
-        with patch.object(task, 'sync_and_copy', side_effect=checkout) as sync:
+        with mock.patch.object(task, 'sync_and_copy', side_effect=checkout) as sync:
             task.build_project_dir(job, str(private))
             staged[branch] = Path(task.build_inventory(job, str(private)))
             sync.assert_called_once_with(project, str(private), scm_branch=branch)
@@ -180,6 +192,6 @@ def test_checkout_boundaries(project, project_inventory, tmp_path):
 
 def test_ordinary_inventory_uses_existing_rendering(inventory, project, tmp_path):
     job = Job(inventory=inventory, project=project)
-    with patch.object(RunJob, 'write_inventory_file', return_value='ordinary') as render:
+    with mock.patch.object(RunJob, 'write_inventory_file', return_value='ordinary') as render:
         assert RunJob().build_inventory(job, str(tmp_path)) == 'ordinary'
     assert render.call_args.args[0] == inventory

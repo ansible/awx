@@ -859,11 +859,12 @@ class InventoryAccess(BaseAccess):
         new_host_filter = data.get('host_filter', None) if data else None
         if new_host_filter and new_host_filter != obj.host_filter:
             org_admin_mandatory = True
+        path_changed = bool(data and 'project_inventory_path' in data and data['project_inventory_path'] != obj.project_inventory_path)
         # Verify that the user has access to the new organization if moving an
         # inventory to a new organization.  Otherwise, just check for admin permission.
         return (
             self.check_related('organization', Organization, data, obj=obj, role_field='inventory_admin_role', mandatory=org_admin_mandatory)
-            and self.check_related('inventory_project', Project, data, obj=obj, role_field='use_role')
+            and self.check_related('inventory_project', Project, data, obj=obj, role_field='use_role', mandatory=path_changed)
             and self.user in obj.admin_role
         )
 
