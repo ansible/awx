@@ -58,6 +58,8 @@ def test_jt_admin_cannot_set_cross_org_webhook_credential(rando, jt_linked, setu
 
     rd = RoleDefinition.objects.get(name='JobTemplate Admin')
     rd.give_permission(rando, jt_linked)
+    jt_linked.inventory.use_role.members.add(rando)
+    jt_linked.project.use_role.members.add(rando)
 
     access = JobTemplateAccess(rando)
     assert not access.can_change(jt_linked, {'webhook_credential': other_cred.pk})

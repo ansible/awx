@@ -2081,7 +2081,9 @@ class WorkflowJobTemplateAccess(NotificationAttachMixin, BaseAccess):
             if missing_inventories:
                 self.messages['inventories_unable_to_copy'] = missing_inventories
 
-        return self.check_related('organization', Organization, {'reference_obj': obj}, role_field='workflow_admin_role', mandatory=True)
+        return self.check_related('organization', Organization, {'reference_obj': obj}, role_field='workflow_admin_role', mandatory=True) and self.check_related(
+            'webhook_credential', Credential, {'reference_obj': obj}, role_field='use_role'
+        )
 
     def can_start(self, obj, validate_license=True):
         if validate_license:
