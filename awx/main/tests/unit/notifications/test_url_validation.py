@@ -264,6 +264,14 @@ class TestLinkLocalDenyList:
             assert validate_url("https://localhost/hook") == "https://localhost/hook"
 
 
+@pytest.fixture(autouse=True)
+def _clean_proxy_env(monkeypatch):
+    """Isolate every test from the developer's/CI's proxy settings."""
+    for name in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+
+
 class TestProxyBypass:
     """When an HTTP proxy handles the request, SSRF destination validation is skipped."""
 
@@ -393,3 +401,28 @@ class TestProxyIPLiterals:
 
         for name in ('elastic.internal', 'deadbeef.example.com', 'a', 'face'):
             assert _parse_literal_ip(name) is None
+
+    @pytest.mark.parametrize('url', ['https://%31%36%39.254.169.254/x', 'https://%31%32%37.0.0.1/x', 'https://%31%30.1.2.3/x'])
+    def test_percent_encoded_literal_is_validated_with_proxy(self, url):
+        with pytest.raises(SSRFBlockedError):
+            self._check(url)
+
+    def test_percent_encoded_loopback_with_no_proxy_is_validated(self):
+        """requests matches NO_PROXY against the decoded host and connects directly."""
+        env = dict(self.PROXY_ENV, NO_PROXY='127.0.0.1')
+        with (
+            mock.patch.dict(os.environ, env, clear=False),
+            mock.patch('awx.main.notifications.url_validation.settings') as mock_settings,
+        ):
+            mock_settings.NOTIFICATION_IP_ALLOW_LIST = []
+            with pytest.raises(SSRFBlockedError):
+                validate_url('http://%31%32%37.0.0.1/hook')
+
+    def test_percent_encoded_hostname_still_bypasses_with_proxy(self):
+        with mock.patch.dict(os.environ, self.PROXY_ENV, clear=False):
+            assert validate_url('https://elastic%2Einternal/hook') == 'https://elastic%2Einternal/hook'
+
+    @pytest.mark.parametrize('url', ['not a url', 'https://', 'http://[::1'])
+    def test_unparseable_url_is_blocked(self, url):
+        with pytest.raises(SSRFBlockedError):
+            self._check(url)

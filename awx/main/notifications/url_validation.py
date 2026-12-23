@@ -4,6 +4,8 @@ import socket
 from urllib.parse import urlparse
 
 from django.conf import settings
+from requests.exceptions import RequestException
+from requests.models import PreparedRequest
 from requests.utils import get_environ_proxies
 
 logger = logging.getLogger('awx.main.notifications.url_validation')
@@ -118,6 +120,22 @@ def _check_ip(ip, hostname, allow_list, hostname_allowed=False):
                 raise SSRFBlockedError(f"Notification URL {hostname!r} resolves to blocked address {ip}")
 
 
+def _normalize_url(url):
+    """Return the URL exactly as `requests` will send it.
+
+    requests percent-decodes and IDNA-normalizes the host (``%31%32%37.0.0.1`` becomes
+    ``127.0.0.1``) while urlparse() does not.  Validating anything other than the
+    prepared URL lets an encoded literal slip past the IP checks and defeats NO_PROXY
+    matching, which requests evaluates against the prepared URL.
+    """
+    prepared = PreparedRequest()
+    try:
+        prepared.prepare_url(url, None)
+    except (RequestException, ValueError) as e:
+        raise SSRFBlockedError(f"Notification URL has no hostname or is invalid: {url}: {e}")
+    return prepared.url
+
+
 def validate_url(url):
     """Resolve the URL's hostname and reject private, loopback, and link-local addresses
     unless the resolved IP or hostname is in NOTIFICATION_IP_ALLOW_LIST.
@@ -128,21 +146,23 @@ def validate_url(url):
     For hostnames, validation is skipped when an HTTP proxy is configured for
     this URL, because the controller does not connect to the destination
     directly and cannot know what the proxy will resolve."""
+    original_url = url
+    url = _normalize_url(url)
     parsed = urlparse(url)
     hostname = parsed.hostname
     if not hostname:
-        raise SSRFBlockedError(f"Notification URL has no hostname: {url}")
+        raise SSRFBlockedError(f"Notification URL has no hostname: {original_url}")
 
     allow_list = getattr(settings, 'NOTIFICATION_IP_ALLOW_LIST', [])
 
     literal_ip = _parse_literal_ip(hostname)
     if literal_ip is not None:
         _check_ip(literal_ip, hostname, allow_list)
-        return url
+        return original_url
 
     if _proxy_active_for_url(url):
         logger.info("Proxy active for notification URL %r, skipping SSRF destination check", hostname)
-        return url
+        return original_url
 
     hostname_allowed = _is_hostname_allowed(hostname, allow_list)
 
@@ -150,13 +170,13 @@ def validate_url(url):
         addrinfo = socket.getaddrinfo(hostname, parsed.port or 443, proto=socket.IPPROTO_TCP)
     except socket.gaierror as e:
         if hostname_allowed:
-            return url
+            return original_url
         raise SSRFBlockedError(f"Cannot resolve notification URL hostname {hostname!r}: {e}")
 
     for family, _, _, _, sockaddr in addrinfo:
         _check_ip(ipaddress.ip_address(sockaddr[0]), hostname, allow_list, hostname_allowed)
 
-    return url
+    return original_url
 
 
 def get_hostname(url):
