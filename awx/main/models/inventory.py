@@ -76,9 +76,10 @@ class Inventory(CommonModelNameNotUnique, RelatedJobsMixin, OpaQueryPathMixin):
     an inventory source contains lists and hosts.
     """
 
-    FIELDS_TO_PRESERVE_AT_COPY = ['hosts', 'groups', 'instance_groups', 'prevent_instance_group_fallback']
+    FIELDS_TO_PRESERVE_AT_COPY = ['hosts', 'groups', 'instance_groups', 'prevent_instance_group_fallback', 'inventory_project']
     KIND_CHOICES = [
         ('', _('Hosts have a direct link to this inventory.')),
+        ('project', _('Read an inventory file from the job project checkout.')),
         ('smart', _('Hosts for inventory generated using the host_filter property.')),
         ('constructed', _('Parse list of source inventories with the constructed inventory plugin.')),
     ]
@@ -152,6 +153,20 @@ class Inventory(CommonModelNameNotUnique, RelatedJobsMixin, OpaQueryPathMixin):
         default='',
         help_text=_('Kind of inventory being represented.'),
     )
+    inventory_project = models.ForeignKey(
+        'Project',
+        related_name='project_file_inventories',
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        help_text=_('Git project providing the playbook and inventory for a project inventory.'),
+    )
+    project_inventory_path = models.CharField(
+        max_length=1024,
+        blank=True,
+        default='',
+        help_text=_('Inventory file relative to the root of the job project checkout.'),
+    )
     host_filter = SmartFilterField(
         blank=True,
         null=True,
@@ -212,6 +227,17 @@ class Inventory(CommonModelNameNotUnique, RelatedJobsMixin, OpaQueryPathMixin):
             "groups will be applied."
         ),
     )
+
+    def project_inventory_error(self, project, slice_count=1, use_fact_cache=False):
+        if self.kind != 'project':
+            return None
+        if not project or self.inventory_project_id != project.pk or project.scm_type != 'git' or self.organization_id != project.organization_id:
+            return _('The job and its project inventory must use the same Git project and organization.')
+        if slice_count > 1 or use_fact_cache:
+            return _('Project inventories do not support job slicing or persistent fact caching.')
+        if not self.organization_id or self.organization.max_hosts:
+            return _('Project inventories require an organization with an unlimited host quota.')
+        return None
 
     def get_absolute_url(self, request=None):
         if request is not None:
@@ -306,6 +332,8 @@ class Inventory(CommonModelNameNotUnique, RelatedJobsMixin, OpaQueryPathMixin):
         host_queryset = self.hosts.filter(**hosts_kw).order_by('name').only(*fetch_fields)
         hosts = self.get_sliced_hosts(host_queryset, slice_number, slice_count)
 
+        if self.kind == 'project':
+            raise ParseError(_('Project inventory data is available only in the job checkout.'))
         data = dict()
         all_group = data.setdefault('all', dict())
         all_hostnames = set(host.name for host in hosts)

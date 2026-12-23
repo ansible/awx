@@ -170,6 +170,7 @@ SUMMARIZABLE_FK_FIELDS = {
     'execution_environment': DEFAULT_SUMMARY_FIELDS + ('image',),
     'project': DEFAULT_SUMMARY_FIELDS + ('status', 'scm_type', 'allow_override'),
     'source_project': DEFAULT_SUMMARY_FIELDS + ('status', 'scm_type', 'allow_override'),
+    'inventory_project': ('id', 'name'),
     'project_update': DEFAULT_SUMMARY_FIELDS + ('status', 'failed'),
     'credential': DEFAULT_SUMMARY_FIELDS + ('kind', 'cloud', 'kubernetes', 'credential_type_id'),
     'signature_validation_credential': DEFAULT_SUMMARY_FIELDS + ('kind', 'credential_type_id'),
@@ -1750,6 +1751,8 @@ class InventorySerializer(CleanTextMixin, LabelsListMixin, BaseSerializerWithVar
             '*',
             'organization',
             'kind',
+            'inventory_project',
+            'project_inventory_path',
             'host_filter',
             'variables',
             'has_active_failures',
@@ -1817,6 +1820,8 @@ class InventorySerializer(CleanTextMixin, LabelsListMixin, BaseSerializerWithVar
         return host_filter
 
     def validate(self, attrs):
+        if self.instance and 'kind' in attrs and attrs['kind'] != self.instance.kind:
+            raise serializers.ValidationError({'kind': _('Inventory kind cannot be changed after creation.')})
         kind = None
         if 'kind' in attrs:
             kind = attrs['kind']
@@ -1828,6 +1833,23 @@ class InventorySerializer(CleanTextMixin, LabelsListMixin, BaseSerializerWithVar
             host_filter = attrs['host_filter']
         elif self.instance:
             host_filter = self.instance.host_filter
+
+        project = attrs.get('inventory_project', getattr(self.instance, 'inventory_project', None))
+        path = attrs.get('project_inventory_path', getattr(self.instance, 'project_inventory_path', ''))
+        if kind == 'project':
+            if not project or project.scm_type != 'git':
+                raise serializers.ValidationError({'inventory_project': _('A project inventory requires a Git project.')})
+            org = attrs.get('organization', getattr(self.instance, 'organization', None))
+            if not org or org.pk != project.organization_id:
+                raise serializers.ValidationError({'inventory_project': _('The inventory and project must belong to the same organization.')})
+            if not path or any(part in ('', '.', '..') for part in path.split('/')) or '\x00' in path:
+                raise serializers.ValidationError({'project_inventory_path': _('Specify a file path relative to the project root.')})
+            if host_filter or parse_yaml_or_json(attrs.get('variables', getattr(self.instance, 'variables', '')) or '{}'):
+                raise serializers.ValidationError(_('Define project inventory hosts, groups and variables in the repository.'))
+            if org.max_hosts:
+                raise serializers.ValidationError({'organization': _('Project inventories require an organization with an unlimited host quota.')})
+        elif project or path:
+            raise serializers.ValidationError(_('Only project inventories can specify an inventory project or file path.'))
 
         if kind == 'smart' and not host_filter:
             raise serializers.ValidationError({'host_filter': _('Smart inventories must specify host_filter')})
@@ -2132,6 +2154,9 @@ class HostSerializer(CleanTextMixin, BaseSerializerWithVariables):
         return vars_validate_or_raise(value)
 
     def validate(self, attrs):
+        inventory = attrs.get('inventory', getattr(self.instance, 'inventory', None))
+        if inventory and inventory.kind == 'project':
+            raise serializers.ValidationError({'inventory': _('This inventory reads its hosts and groups from a job project checkout.')})
         name = force_str(attrs.get('name', self.instance and self.instance.name or ''))
         inventory = attrs.get('inventory', self.instance and self.instance.inventory or '')
         host, port = self._get_host_port_from_name(name)
@@ -2219,6 +2244,9 @@ class GroupSerializer(CleanTextMixin, BaseSerializerWithVariables):
         return res
 
     def validate(self, attrs):
+        inventory = attrs.get('inventory', getattr(self.instance, 'inventory', None))
+        if inventory and inventory.kind == 'project':
+            raise serializers.ValidationError({'inventory': _('This inventory reads its hosts and groups from a job project checkout.')})
         # Do not allow the group name to conflict with an existing host name.
         name = force_str(attrs.get('name', self.instance and self.instance.name or ''))
         inventory = attrs.get('inventory', self.instance and self.instance.inventory or '')
@@ -2501,6 +2529,11 @@ class BaseVariableDataSerializer(BaseSerializer):
 
 
 class InventoryVariableDataSerializer(BaseVariableDataSerializer):
+    def validate_variables(self, value):
+        if self.instance and self.instance.kind == 'project' and parse_yaml_or_json(value or '{}'):
+            raise serializers.ValidationError(_('Define project inventory variables in the repository.'))
+        return value
+
     class Meta:
         model = Inventory
 
@@ -2705,6 +2738,9 @@ class InventorySourceSerializer(DeprecationSerializerMixin, CleanTextMixin, Unif
                     obj.credentials.add(new_cred)
 
     def validate(self, attrs):
+        inventory = attrs.get('inventory', getattr(self.instance, 'inventory', None))
+        if inventory and inventory.kind == 'project':
+            raise serializers.ValidationError({'inventory': _('This inventory reads its hosts and groups from a job project checkout.')})
         deprecated_fields = {}
         if 'credential' in attrs:  # TODO: remove when 'credential' field removed
             deprecated_fields['credential'] = attrs.pop('credential')
@@ -3495,6 +3531,15 @@ class JobOptionsSerializer(LabelsListMixin, BaseSerializer):
             playbook = attrs.get('playbook', self.instance and self.instance.playbook or '')
             scm_branch = attrs.get('scm_branch', self.instance.scm_branch if self.instance else None)
             ask_scm_branch_on_launch = attrs.get('ask_scm_branch_on_launch', self.instance.ask_scm_branch_on_launch if self.instance else None)
+            inventory = attrs.get('inventory', getattr(self.instance, 'inventory', None))
+            if inventory and inventory.kind == 'project':
+                error = inventory.project_inventory_error(
+                    project,
+                    attrs.get('job_slice_count', getattr(self.instance, 'job_slice_count', 1)),
+                    attrs.get('use_fact_cache', getattr(self.instance, 'use_fact_cache', False)),
+                )
+                if error:
+                    raise serializers.ValidationError({'inventory': error})
             if not project:
                 raise serializers.ValidationError({'project': _('This field is required.')})
             playbook_not_found = bool(
@@ -3979,6 +4024,9 @@ class AdHocCommandSerializer(CleanTextMixin, UnifiedJobSerializer):
         return ret
 
     def validate(self, attrs):
+        inventory = attrs.get('inventory', getattr(self.instance, 'inventory', None))
+        if inventory and inventory.kind == 'project':
+            raise serializers.ValidationError({'inventory': _('This inventory reads its hosts and groups from a job project checkout.')})
         ret = super(AdHocCommandSerializer, self).validate(attrs)
         return ret
 
