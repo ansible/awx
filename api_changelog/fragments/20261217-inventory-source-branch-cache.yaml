@@ -1,0 +1,11 @@
+---
+title: Refresh job inventory dependencies after a source branch change
+type:
+  - fixed
+breaking: false
+summary: >-
+  When a job needs an update-on-launch SCM inventory source, AWX requests a new
+  update if the latest update records a different source branch. This also applies
+  when the source branch is cleared to use the project default.
+endpoint:
+  - /api/v2/job_templates/{id}/launch/
