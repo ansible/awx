@@ -239,3 +239,10 @@ def test_filter_visible_roles(rando, organization):
     visible = Role.filter_visible_roles(rando, Role.objects.all())
     assert organization.member_role in visible
     assert organization.read_role in visible
+
+
+@pytest.mark.django_db
+def test_role_model_has_no_ancestors_field():
+    """Verify the ancestors M2M field has been removed from the Role model"""
+    field_names = {f.name for f in Role._meta.get_fields()}
+    assert 'ancestors' not in field_names
