@@ -613,7 +613,11 @@ class InstanceGroupAccess(BaseAccess):
 
     @check_superuser
     def can_change(self, obj, data):
-        return self.can_admin(obj)
+        if not self.can_admin(obj):
+            return False
+        if not self.check_related('credential', Credential, data, obj=obj, role_field='use_role'):
+            return False
+        return True
 
     @check_superuser
     def can_admin(self, obj):
@@ -1506,6 +1510,9 @@ class JobTemplateAccess(NotificationAttachMixin, UnifiedCredentialsMixin, BaseAc
         if not self.check_related('execution_environment', ExecutionEnvironment, data, role_field='read_role'):
             return False
 
+        if not self.check_related('webhook_credential', Credential, data, role_field='use_role'):
+            return False
+
         project = get_value(Project, 'project')
         # If the user has admin access to the project (as an org admin), should
         # be able to proceed without additional checks.
@@ -1559,6 +1566,9 @@ class JobTemplateAccess(NotificationAttachMixin, UnifiedCredentialsMixin, BaseAc
             return True
 
         if not self.check_related('execution_environment', ExecutionEnvironment, data, obj=obj, role_field='read_role'):
+            return False
+
+        if not self.check_related('webhook_credential', Credential, data, obj=obj, role_field='use_role'):
             return False
 
         for required_field, cls in (('inventory', Inventory), ('project', Project)):
@@ -2043,6 +2053,9 @@ class WorkflowJobTemplateAccess(NotificationAttachMixin, BaseAccess):
                 self.messages['execution_environment'] = [_('You do not have read_role to the execution environment')]
             return False
 
+        if not self.check_related('webhook_credential', Credential, data, role_field='use_role'):
+            return False
+
         return True
 
     def can_copy(self, obj):
@@ -2068,7 +2081,9 @@ class WorkflowJobTemplateAccess(NotificationAttachMixin, BaseAccess):
             if missing_inventories:
                 self.messages['inventories_unable_to_copy'] = missing_inventories
 
-        return self.check_related('organization', Organization, {'reference_obj': obj}, role_field='workflow_admin_role', mandatory=True)
+        return self.check_related(
+            'organization', Organization, {'reference_obj': obj}, role_field='workflow_admin_role', mandatory=True
+        ) and self.check_related('webhook_credential', Credential, {'reference_obj': obj}, role_field='use_role')
 
     def can_start(self, obj, validate_license=True):
         if validate_license:
@@ -2092,6 +2107,7 @@ class WorkflowJobTemplateAccess(NotificationAttachMixin, BaseAccess):
             self.check_related('organization', Organization, data, role_field='workflow_admin_role', obj=obj)
             and self.check_related('inventory', Inventory, data, role_field='use_role', obj=obj)
             and self.check_related('execution_environment', ExecutionEnvironment, data, obj=obj, role_field='read_role')
+            and self.check_related('webhook_credential', Credential, data, obj=obj, role_field='use_role')
             and self.user in obj.admin_role
         )
 
