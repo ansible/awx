@@ -1497,6 +1497,13 @@ class UnifiedJob(
         if self.job_explanation != "":
             self.job_explanation = ""
 
+        # The pending explanation above replaces a schedule prompt notice.
+        # Put the notice back so it is still there when the task manager saves.
+        if self.launch_type == 'scheduled' and self.schedule_id:
+            ignored_prompt_notice = self.schedule.ignored_prompt_explanation()
+            if ignored_prompt_notice:
+                self.job_explanation = ignored_prompt_notice
+
         return (True, opts)
 
     def signal_start(self, **kwargs):
