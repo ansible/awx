@@ -7,7 +7,7 @@ from uuid import uuid4
 from crum import impersonate
 
 # AWX
-from awx.main.models import UnifiedJobTemplate, Job, JobTemplate, WorkflowJobTemplate, Project, WorkflowJob, Schedule, Credential
+from awx.main.models import UnifiedJobTemplate, Job, JobTemplate, WorkflowJobTemplate, WorkflowApprovalTemplate, Project, WorkflowJob, Schedule, Credential
 from awx.api.versioning import reverse
 from awx.main.utils.common import get_job_variable_prefixes
 
@@ -314,6 +314,47 @@ class TestUpdateParentInstance:
             job._update_parent_instance(skip_locked=True)
         job_template.refresh_from_db()
         assert job_template.last_job is None
+
+    def test_delete_last_job_no_error(self):
+        wat = WorkflowApprovalTemplate.objects.create(name='foo')
+        aj1 = wat.create_unified_job()
+        aj1.signal_start()
+        aj1.status = 'successful'
+        aj1.save()
+
+        wat = WorkflowApprovalTemplate.objects.get(pk=wat.id)
+        aj1.delete()
+        aj2 = wat.create_unified_job()
+        aj2.signal_start()
+
+    def test_approval_template_last_fields(self):
+        wat = WorkflowApprovalTemplate.objects.create(name='foo')
+
+        aj1 = wat.create_unified_job()
+        aj1.signal_start()
+        assert aj1.status == 'pending'
+        wat.refresh_from_db()
+        assert wat.current_job == aj1
+
+        aj1.status = 'successful'
+        aj1.save()
+        wat.refresh_from_db()
+        assert wat.current_job is None
+        assert wat.last_job == aj1
+        assert wat.status == 'successful'
+
+        aj2 = wat.create_unified_job()
+        aj2.signal_start()
+        wat.refresh_from_db()
+        assert wat.current_job == aj2
+        assert wat.last_job == aj1
+
+        aj2.status = 'failed'
+        aj2.save()
+        wat.refresh_from_db()
+        assert wat.current_job is None
+        assert wat.last_job == aj2
+        assert wat.status == 'failed'
 
 
 @pytest.mark.django_db
