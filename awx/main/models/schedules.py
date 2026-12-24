@@ -370,8 +370,7 @@ class Schedule(PrimordialModel, LaunchTimeConfig):
                 )
             )
         return gettext(
-            'Schedule "{schedule}" saved a prompt on launch that job template "{template}" no longer asks for. '
-            'Those values were not applied.\n{details}'
+            'Schedule "{schedule}" saved a prompt on launch that job template "{template}" no longer asks for. Those values were not applied.\n{details}'
         ).format(
             schedule=self.name,
             template=getattr(template, 'name', ''),

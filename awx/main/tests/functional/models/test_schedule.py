@@ -709,9 +709,7 @@ def test_scheduled_job_uses_prompted_limit(job_template, inventory):
 
 @pytest.mark.django_db
 def test_scheduled_job_runs_when_saved_credential_no_longer_prompts(job_template, inventory, machine_credential, credentialtype_ssh):
-    schedule_cred = Credential.objects.create(
-        credential_type=credentialtype_ssh, name='schedule-cred', inputs={'username': 'schedule', 'password': 'secret'}
-    )
+    schedule_cred = Credential.objects.create(credential_type=credentialtype_ssh, name='schedule-cred', inputs={'username': 'schedule', 'password': 'secret'})
     job_template.ask_credential_on_launch = True
     job_template.save()
     job_template.credentials.add(machine_credential)
