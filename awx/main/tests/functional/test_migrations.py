@@ -1,6 +1,10 @@
+import datetime
+
 import pytest
 
 from django_test_migrations.plan import all_migrations, nodes_to_tuples
+from django.db import connection
+from django.db.utils import IntegrityError
 from django.utils.timezone import now
 
 """
@@ -305,3 +309,194 @@ class TestSystemAuditorMigration:
         assert RoleUserAssignment.objects.filter(user=user.id, role_definition__name='Platform Auditor').count() == 1, (
             "Should have exactly one Platform Auditor assignment, not duplicates"
         )
+
+
+# NOT NULL columns of main_jobevent (plus the nullable job_id, which we always set so the
+# unique index actually has something to compare). We insert via raw SQL rather than the
+# historical ORM model so we can drive (job_id, job_created, counter) directly and stay
+# identical across vendors; every other NOT NULL column just gets an inert default.
+_JOBEVENT_COLUMNS = (
+    'modified',
+    'event',
+    'event_data',
+    'failed',
+    'changed',
+    'host_name',
+    'play',
+    'role',
+    'task',
+    'counter',
+    'job_id',
+    'uuid',
+    'parent_uuid',
+    'end_line',
+    'playbook',
+    'start_line',
+    'stdout',
+    'verbosity',
+    'job_created',
+)
+
+
+def _insert_jobevent(cursor, *, job_id, job_created, counter):
+    """Insert one main_jobevent row with the given (job_id, job_created, counter)."""
+    values = [
+        job_created,  # modified
+        '',  # event
+        '{}',  # event_data
+        False,  # failed
+        False,  # changed
+        '',  # host_name
+        '',  # play
+        '',  # role
+        '',  # task
+        counter,  # counter
+        job_id,  # job_id
+        '',  # uuid
+        '',  # parent_uuid
+        0,  # end_line
+        '',  # playbook
+        0,  # start_line
+        '',  # stdout
+        0,  # verbosity
+        job_created,  # job_created
+    ]
+    columns = ', '.join(f'"{c}"' for c in _JOBEVENT_COLUMNS)
+    placeholders = ', '.join(['%s'] * len(_JOBEVENT_COLUMNS))
+    cursor.execute(f'INSERT INTO main_jobevent ({columns}) VALUES ({placeholders})', values)
+
+
+@pytest.mark.migration_test
+@pytest.mark.django_db
+class TestEventCounterUniqueIndex:
+    """
+    End-to-end test of migration 0215_event_counter_unique_index against the REAL migrated
+    schema (i.e. under ``--migrations``, which the ``migration_test`` CI job uses -- our normal
+    unit tests run with ``--nomigrations`` and never exercise this SQL).
+
+    0215 is a SeparateDatabaseAndState migration that creates a UNIQUE index
+    ``main_jobevent_counter_uniq`` on (job_id, job_created, counter). On PostgreSQL it is
+    created ``ON ONLY`` the partitioned parent, so pre-existing partitions (which may hold
+    duplicate rows) are left untouched and only partitions attached afterwards inherit the
+    index. On SQLite there are no partitions, so a plain UNIQUE index is created on the table.
+    """
+
+    PARENT_INDEX = 'main_jobevent_counter_uniq'
+    # distinct hours so the "pre-migration" and "post-migration" partitions never collide
+    PRE_HOUR = datetime.datetime(2020, 1, 1, 0, 0, tzinfo=datetime.timezone.utc)
+    NEW_HOUR = datetime.datetime(2020, 6, 1, 0, 0, tzinfo=datetime.timezone.utc)
+
+    def test_counter_unique_index(self, migrator):
+        migrator.apply_initial_migration(('main', '0214_instance_departed_at'))
+        if connection.vendor == 'postgresql':
+            self._assert_postgresql(migrator)
+        else:
+            self._assert_other(migrator)
+
+    # -- PostgreSQL -------------------------------------------------------------------------
+
+    def _partition_name(self, hour):
+        return 'main_jobevent_' + hour.strftime('%Y%m%d_%H')
+
+    def _child_counter_index(self, cursor, partition):
+        """Return the name of the counter_uniq child index attached to ``partition``, if any.
+
+        A child index of the partitioned parent index is tracked in pg_inherits; we look for
+        the one whose table (indrelid) is this partition.
+        """
+        cursor.execute(
+            """
+            SELECT child.relname
+            FROM pg_inherits inh
+            JOIN pg_class parent ON parent.oid = inh.inhparent
+            JOIN pg_class child ON child.oid = inh.inhrelid
+            JOIN pg_index idx ON idx.indexrelid = child.oid
+            WHERE parent.relname = %s AND idx.indrelid = %s::regclass
+            """,
+            [self.PARENT_INDEX, partition],
+        )
+        row = cursor.fetchone()
+        return row[0] if row else None
+
+    def _assert_postgresql(self, migrator):
+        from awx.main.utils.common import create_partition
+
+        pre_partition = self._partition_name(self.PRE_HOUR)
+        new_partition = self._partition_name(self.NEW_HOUR)
+        try:
+            # (a) A PRE-migration partition holding a duplicate (job_id, job_created, counter).
+            create_partition('main_jobevent', start=self.PRE_HOUR)
+            pre_created = self.PRE_HOUR + datetime.timedelta(minutes=30)
+            with connection.cursor() as cursor:
+                _insert_jobevent(cursor, job_id=1, job_created=pre_created, counter=7)
+                _insert_jobevent(cursor, job_id=1, job_created=pre_created, counter=7)  # duplicate OK pre-0215
+
+            # (b) Apply the tested migration.
+            migrator.apply_tested_migration(('main', '0215_event_counter_unique_index'))
+
+            with connection.cursor() as cursor:
+                # (c) Parent has the ON ONLY unique index.
+                cursor.execute(
+                    "SELECT pg_get_indexdef(c.oid), i.indisvalid FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = %s",
+                    [self.PARENT_INDEX],
+                )
+                row = cursor.fetchone()
+                assert row is not None, f'parent index {self.PARENT_INDEX} was not created'
+                indexdef, indisvalid = row
+                assert 'ON ONLY' in indexdef, f'expected ON ONLY form, got: {indexdef}'
+
+                # (d) The pre-migration partition did NOT inherit the index and still holds the
+                # duplicate rows -- the by-design gap the backfill command later fixes. The
+                # parent index is therefore reported invalid.
+                assert self._child_counter_index(cursor, pre_partition) is None, 'pre-migration partition should NOT have an attached counter_uniq index'
+                assert indisvalid is False, 'parent index should be invalid while a partition lacks the child index'
+                cursor.execute(f'SELECT count(*) FROM "{pre_partition}" WHERE job_id = 1 AND counter = 7')
+                assert cursor.fetchone()[0] == 2, 'duplicate rows in the pre-migration partition should be untouched by 0215'
+
+            # (e) A NEW partition attached after 0215 DOES inherit the unique index, and a
+            # duplicate insert into it is rejected.
+            create_partition('main_jobevent', start=self.NEW_HOUR)
+            with connection.cursor() as cursor:
+                assert self._child_counter_index(cursor, new_partition) is not None, 'partition attached after 0215 should have an attached counter_uniq index'
+                new_created = self.NEW_HOUR + datetime.timedelta(minutes=30)
+                _insert_jobevent(cursor, job_id=2, job_created=new_created, counter=9)
+            with pytest.raises(IntegrityError):
+                with connection.cursor() as cursor:
+                    _insert_jobevent(cursor, job_id=2, job_created=new_created, counter=9)
+        finally:
+            # Leave the database pristine: drop the partitions we created (this also removes
+            # their rows and child indexes and detaches them from the parent).
+            with connection.cursor() as cursor:
+                for partition in (pre_partition, new_partition):
+                    cursor.execute(f'DROP TABLE IF EXISTS "{partition}"')
+
+    # -- SQLite (and other non-partitioned backends) ----------------------------------------
+
+    def _assert_other(self, migrator):
+        migrator.apply_tested_migration(('main', '0215_event_counter_unique_index'))
+
+        with connection.cursor() as cursor:
+            # The plain UNIQUE index exists on the table itself (no partitions here).
+            cursor.execute("PRAGMA index_list('main_jobevent')")
+            # columns: seq, name, unique, origin, partial
+            indexes = {row[1]: row[2] for row in cursor.fetchall()}
+            assert self.PARENT_INDEX in indexes, f'{self.PARENT_INDEX} missing; have {list(indexes)}'
+            assert indexes[self.PARENT_INDEX] == 1, f'{self.PARENT_INDEX} is not a UNIQUE index'
+
+        # A duplicate (job_id, job_created, counter) must be rejected. main_jobevent still has
+        # a FK to main_job on SQLite (partitioning dropped it only on PostgreSQL), and we are
+        # exercising the counter index, not referential integrity -- so disable FK enforcement
+        # for these inserts rather than materialize a full Job row.
+        job_created = self.NEW_HOUR + datetime.timedelta(minutes=30)
+        with connection.cursor() as cursor:
+            cursor.execute('PRAGMA foreign_keys=OFF')
+        try:
+            with connection.cursor() as cursor:
+                _insert_jobevent(cursor, job_id=1, job_created=job_created, counter=7)
+            with pytest.raises(IntegrityError):
+                with connection.cursor() as cursor:
+                    _insert_jobevent(cursor, job_id=1, job_created=job_created, counter=7)
+        finally:
+            with connection.cursor() as cursor:
+                cursor.execute('DELETE FROM main_jobevent WHERE job_id = 1 AND counter = 7')
+                cursor.execute('PRAGMA foreign_keys=ON')
