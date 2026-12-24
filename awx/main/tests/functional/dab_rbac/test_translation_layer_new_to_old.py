@@ -3,6 +3,7 @@ from unittest import mock
 
 from ansible_base.rbac.models import ObjectRole, RoleDefinition, RoleUserAssignment, RoleTeamAssignment
 from ansible_base.lib.utils.response import get_relative_url
+from django.db import connection
 import pytest
 
 from awx.main.models import ActivityStream
@@ -193,11 +194,23 @@ class TestNewToOld:
         finally:
             post_delete.disconnect(capture_origin)
 
-        # Verify origin is an ObjectRole QuerySet — a different model
-        # than the deleted RoleUserAssignment instance.
         assert len(captured_origins) == 1
         origin = captured_origins[0]
         assert isinstance(origin, QuerySet)
+        assert not RoleUserAssignment.objects.filter(role_definition=rd, object_id=inventory.pk).exists()
+
+        if connection.vendor == 'microsoft':
+            # DAB's ObjectRoleQuerySet.delete() takes a different path on SQL Server
+            # (delete_object_roles deletes the assignments directly, to avoid the
+            # Django collector NULLing the nullable object_role FK), so the origin
+            # is a queryset of the assignment model itself and the handler's
+            # cross-model skip does not apply there. Only assert what holds on every
+            # backend; the skip below is specific to the collector-cascade path.
+            assert origin.model is RoleUserAssignment
+            return
+
+        # Origin is an ObjectRole QuerySet, a different model than the deleted
+        # RoleUserAssignment instance.
         assert origin.model is ObjectRole
         assert origin.model is not RoleUserAssignment
 

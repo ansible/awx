@@ -6,10 +6,22 @@ from .application_name import get_application_name
 
 def merge_application_name(settings):
     """Return a dynaconf merge dict to set the application name for the connection."""
-    data = {}
-    if "sqlite3" not in settings.get("DATABASES__default__ENGINE", ""):
-        data["DATABASES__default__OPTIONS__application_name"] = get_application_name(settings.get("CLUSTER_HOST_ID"))
-    return data
+    engine = settings.get("DATABASES__default__ENGINE", "")
+    if "sqlite3" in engine:
+        return {}
+    if "mssql" in engine:
+        # The ODBC driver takes the application name from the connection
+        # string (APP keyword inside extra_params) — a bare
+        # `application_name` key is a psycopg kwarg mssql-django would pass
+        # through to the connect call and fail on. Append to any existing
+        # extra_params (e.g. the dev template's Encrypt/TrustServerCertificate)
+        # rather than replacing them.
+        name = get_application_name(settings.get("CLUSTER_HOST_ID"))
+        app = f"APP={name}"
+        existing = settings.get("DATABASES__default__OPTIONS__extra_params", "") or ""
+        value = f"{existing};{app}" if existing else app
+        return {"DATABASES__default__OPTIONS__extra_params": value}
+    return {"DATABASES__default__OPTIONS__application_name": get_application_name(settings.get("CLUSTER_HOST_ID"))}
 
 
 def merge_statement_timeout(settings):
@@ -20,7 +32,7 @@ def merge_statement_timeout(settings):
     is 10% of harakiri, clamped to [1s, 5s].  Falls back to the
     DATABASE_STATEMENT_TIMEOUT setting for non-uwsgi deployments.
     """
-    if "sqlite3" in settings.get("DATABASES__default__ENGINE", ""):
+    if "sqlite3" in settings.get("DATABASES__default__ENGINE", "") or "mssql" in settings.get("DATABASES__default__ENGINE", ""):
         return {}
 
     timeout_ms = None

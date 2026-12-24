@@ -6,6 +6,7 @@ from pathlib import Path
 
 import fcntl
 from unittest import mock
+import git
 import pytest
 import yaml
 
@@ -514,7 +515,10 @@ class TestGenericRun:
         task.runner_callback.status_handler({'status': 'starting'}, runner_config)
 
         task.runner_callback.update_model.assert_called_with(
-            1, job_args=json.dumps({'foo': 'bar'}), job_cwd='/foobar', job_env={'switch': 'blade', 'foot': 'ball', 'secret_key': 'redacted_value'}
+            1,
+            job_args=json.dumps({'foo': 'bar'}),
+            job_cwd='/foobar',
+            job_env={'switch': 'blade', 'foot': 'ball', 'secret_key': 'redacted_value'},
         )
 
     def test_created_by_extra_vars(self, mock_me):
@@ -1200,6 +1204,7 @@ class TestProjectUpdateGalaxyCredentials(TestJobExecution):
 
         assert task.__vars__['roles_enabled'] is False
         assert task.__vars__['collections_enabled'] is False
+        assert task.__vars__['galaxy_update_on_launch'] is False
         for k in env:
             assert not k.startswith('ANSIBLE_GALAXY_SERVER')
 
@@ -1228,6 +1233,7 @@ class TestProjectUpdateGalaxyCredentials(TestJobExecution):
 
         assert task.__vars__['roles_enabled'] is True
         assert task.__vars__['collections_enabled'] is True
+        assert task.__vars__['galaxy_update_on_launch'] is False
         assert sorted([(k, v) for k, v in env.items() if k.startswith('ANSIBLE_GALAXY')]) == [
             ('ANSIBLE_GALAXY_SERVER_LIST', 'server0'),
             ('ANSIBLE_GALAXY_SERVER_SERVER0_URL', 'https://galaxy.ansible.com/'),
@@ -1263,6 +1269,68 @@ class TestProjectUpdateGalaxyCredentials(TestJobExecution):
             ('ANSIBLE_GALAXY_SERVER_SERVER1_TOKEN', 'secret123'),
             ('ANSIBLE_GALAXY_SERVER_SERVER1_URL', 'https://cloud.redhat.com/api/automation-hub/'),
         ]
+
+    def test_galaxy_update_on_launch_enabled(self, private_data_dir, project_update, mock_me):
+        """Test that galaxy_update_on_launch is passed to extra vars when enabled"""
+
+        class RunProjectUpdate(jobs.RunProjectUpdate):
+            __vars__ = {}
+
+            def _write_extra_vars_file(self, private_data_dir, extra_vars, *kw):
+                self.__vars__ = extra_vars
+
+        # Set up project with galaxy_update_on_launch enabled
+        project_update.project.galaxy_update_on_launch = True
+
+        # Add galaxy credentials to enable galaxy functionality
+        credential_type = CredentialType.defaults['galaxy_api_token']()
+        public_galaxy = Credential(
+            pk=1,
+            credential_type=credential_type,
+            inputs={
+                'url': 'https://galaxy.ansible.com/',
+            },
+        )
+        project_update.project.organization.galaxy_credentials.add(public_galaxy)
+
+        task = RunProjectUpdate()
+        task.instance = project_update
+
+        with mock.patch.object(Licenser, 'validate', lambda *args, **kw: {}):
+            task.build_extra_vars_file(project_update, private_data_dir)
+
+        assert task.__vars__['galaxy_update_on_launch'] is True
+
+    def test_galaxy_update_on_launch_disabled(self, private_data_dir, project_update, mock_me):
+        """Test that galaxy_update_on_launch is passed to extra vars when disabled"""
+
+        class RunProjectUpdate(jobs.RunProjectUpdate):
+            __vars__ = {}
+
+            def _write_extra_vars_file(self, private_data_dir, extra_vars, *kw):
+                self.__vars__ = extra_vars
+
+        # Set up project with galaxy_update_on_launch disabled (default)
+        project_update.project.galaxy_update_on_launch = False
+
+        # Add galaxy credentials to enable galaxy functionality
+        credential_type = CredentialType.defaults['galaxy_api_token']()
+        public_galaxy = Credential(
+            pk=1,
+            credential_type=credential_type,
+            inputs={
+                'url': 'https://galaxy.ansible.com/',
+            },
+        )
+        project_update.project.organization.galaxy_credentials.add(public_galaxy)
+
+        task = RunProjectUpdate()
+        task.instance = project_update
+
+        with mock.patch.object(Licenser, 'validate', lambda *args, **kw: {}):
+            task.build_extra_vars_file(project_update, private_data_dir)
+
+        assert task.__vars__['galaxy_update_on_launch'] is False
 
 
 @pytest.mark.usefixtures("patch_Organization")
@@ -1927,6 +1995,414 @@ def test_sync_and_copy_get_sync_needs_called_under_shared_lock(get_sync_needs, s
     assert call_order[1] == 'get_sync_needs'
 
 
+class TestGetSyncNeedsRevisionMarker:
+    """Tests for non-git SCM types (insights, svn, archive) using .scm_revision marker files."""
+
+    def _make_task(self, instance_type='Job'):
+        task = jobs.RunJob()
+        task.instance = mock.Mock(spec=Job)
+        task.instance.id = 42
+        task.update_model = mock.Mock(return_value=task.instance)
+        return task
+
+    def test_insights_skips_sync_when_marker_matches(self, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+        with open(os.path.join(project_path, '.scm_revision'), 'w') as f:
+            f.write('abc123')
+
+        project = mock.Mock()
+        project.scm_type = 'insights'
+        project.scm_revision = 'abc123'
+        project.scm_branch = 'main'
+        project.get_project_path.return_value = project_path
+        project.get_cache_path.return_value = str(tmp_path / 'cache')
+        project.cache_id = 'abc123'
+
+        task = self._make_task()
+        sync_needs = task.get_sync_needs(project)
+        assert 'update_insights' not in sync_needs
+
+    def test_insights_syncs_when_marker_mismatch(self, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+        with open(os.path.join(project_path, '.scm_revision'), 'w') as f:
+            f.write('old_revision')
+
+        project = mock.Mock()
+        project.scm_type = 'insights'
+        project.scm_revision = 'new_revision'
+        project.scm_branch = 'main'
+        project.get_project_path.return_value = project_path
+        project.get_cache_path.return_value = str(tmp_path / 'cache')
+        project.cache_id = 'new_revision'
+
+        task = self._make_task()
+        sync_needs = task.get_sync_needs(project)
+        assert 'update_insights' in sync_needs
+
+    def test_insights_syncs_when_no_marker(self, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+
+        project = mock.Mock()
+        project.scm_type = 'insights'
+        project.scm_revision = 'abc123'
+        project.scm_branch = 'main'
+        project.get_project_path.return_value = project_path
+        project.get_cache_path.return_value = str(tmp_path / 'cache')
+        project.cache_id = 'abc123'
+
+        task = self._make_task()
+        sync_needs = task.get_sync_needs(project)
+        assert 'update_insights' in sync_needs
+
+    def test_insights_syncs_when_no_scm_revision(self, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+
+        project = mock.Mock()
+        project.scm_type = 'insights'
+        project.scm_revision = ''
+        project.scm_branch = 'main'
+        project.get_project_path.return_value = project_path
+        project.get_cache_path.return_value = str(tmp_path / 'cache')
+        project.cache_id = ''
+
+        task = self._make_task()
+        sync_needs = task.get_sync_needs(project)
+        assert 'update_insights' in sync_needs
+
+    def test_insights_syncs_on_branch_override(self, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+        with open(os.path.join(project_path, '.scm_revision'), 'w') as f:
+            f.write('abc123')
+
+        project = mock.Mock()
+        project.scm_type = 'insights'
+        project.scm_revision = 'abc123'
+        project.scm_branch = 'main'
+        project.get_project_path.return_value = project_path
+        project.get_cache_path.return_value = str(tmp_path / 'cache')
+        project.cache_id = 'abc123'
+
+        task = self._make_task()
+        sync_needs = task.get_sync_needs(project, scm_branch='other-branch')
+        assert 'update_insights' in sync_needs
+
+    def test_archive_skips_sync_when_marker_matches(self, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+        with open(os.path.join(project_path, '.scm_revision'), 'w') as f:
+            f.write('sha1checksum')
+
+        project = mock.Mock()
+        project.scm_type = 'archive'
+        project.scm_revision = 'sha1checksum'
+        project.scm_branch = 'main'
+        project.get_project_path.return_value = project_path
+        project.get_cache_path.return_value = str(tmp_path / 'cache')
+        project.cache_id = 'sha1checksum'
+
+        task = self._make_task()
+        sync_needs = task.get_sync_needs(project)
+        assert 'update_archive' not in sync_needs
+
+    def test_svn_skips_sync_when_marker_matches(self, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+        with open(os.path.join(project_path, '.scm_revision'), 'w') as f:
+            f.write('12345')
+
+        project = mock.Mock()
+        project.scm_type = 'svn'
+        project.scm_revision = '12345'
+        project.scm_branch = 'main'
+        project.get_project_path.return_value = project_path
+        project.get_cache_path.return_value = str(tmp_path / 'cache')
+        project.cache_id = '12345'
+
+        task = self._make_task()
+        sync_needs = task.get_sync_needs(project)
+        assert 'update_svn' not in sync_needs
+
+
+class TestNeedsSourceUpdate:
+    """Tests for _needs_source_update covering git, inventory update, manual, and missing project paths."""
+
+    def _make_task(self):
+        task = jobs.RunJob()
+        task.instance = mock.Mock(spec=Job)
+        task.instance.id = 42
+        task.update_model = mock.Mock(return_value=task.instance)
+        return task
+
+    def test_inventory_update_always_needs_sync(self, tmp_path):
+        task = jobs.RunJob()
+        task.instance = mock.Mock(spec=InventoryUpdate)
+        task.instance.id = 42
+        task.update_model = mock.Mock(return_value=task.instance)
+
+        project = mock.Mock()
+        project.scm_type = 'insights'
+        assert task._needs_source_update(project, str(tmp_path), False) is True
+
+    def test_manual_project_skips_sync(self, tmp_path):
+        task = self._make_task()
+        project = mock.Mock()
+        project.scm_type = ''
+        assert task._needs_source_update(project, str(tmp_path), False) is False
+
+    def test_missing_project_path_needs_sync(self):
+        task = self._make_task()
+        project = mock.Mock()
+        project.scm_type = 'git'
+        project.id = 1
+        assert task._needs_source_update(project, '/nonexistent/path', False) is True
+
+    def test_branch_override_needs_sync(self, tmp_path):
+        task = self._make_task()
+        project = mock.Mock()
+        project.scm_type = 'insights'
+        assert task._needs_source_update(project, str(tmp_path), True) is True
+
+    def test_no_scm_revision_needs_sync(self, tmp_path):
+        task = self._make_task()
+        project = mock.Mock()
+        project.scm_type = 'insights'
+        project.scm_revision = ''
+        assert task._needs_source_update(project, str(tmp_path), False) is True
+
+    @mock.patch('awx.main.tasks.jobs.git.Repo')
+    def test_git_matching_revision_skips_sync(self, mock_repo, tmp_path):
+        mock_repo.return_value.head.commit.hexsha = 'abc123'
+        task = self._make_task()
+        project = mock.Mock()
+        project.scm_type = 'git'
+        project.scm_revision = 'abc123'
+        assert task._needs_source_update(project, str(tmp_path), False) is False
+
+    @mock.patch('awx.main.tasks.jobs.git.Repo')
+    def test_git_mismatched_revision_needs_sync(self, mock_repo, tmp_path):
+        mock_repo.return_value.head.commit.hexsha = 'abc123'
+        task = self._make_task()
+        project = mock.Mock()
+        project.scm_type = 'git'
+        project.scm_revision = 'def456'
+        assert task._needs_source_update(project, str(tmp_path), False) is True
+
+    @mock.patch('awx.main.tasks.jobs.git.Repo', side_effect=git.exc.InvalidGitRepositoryError)
+    def test_git_invalid_repo_needs_sync(self, mock_repo, tmp_path):
+        task = self._make_task()
+        project = mock.Mock()
+        project.scm_type = 'git'
+        project.scm_revision = 'abc123'
+        assert task._needs_source_update(project, str(tmp_path), False) is True
+
+
+class TestWriteRevisionMarker:
+    """Tests that RunProjectUpdate.post_run_hook writes .scm_revision marker for non-git types."""
+
+    @mock.patch('awx.main.tasks.jobs.RunProjectUpdate.release_lock')
+    @mock.patch('awx.main.tasks.jobs.BaseTask.post_run_hook')
+    def test_writes_marker_for_insights(self, mock_super_hook, mock_release, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+
+        instance = mock.Mock()
+        instance.scm_type = 'insights'
+        instance.launch_type = 'sync'
+        instance.job_type = 'run'
+        instance.job_tags = 'update_insights'
+        instance.get_project_path.return_value = project_path
+        instance.get_cache_path.return_value = str(tmp_path / 'cache')
+        instance.project = mock.Mock()
+        instance.project.scm_type = 'insights'
+        instance.log_format = 'test'
+
+        task = jobs.RunProjectUpdate()
+        task.runner_callback = mock.Mock()
+        task.runner_callback.playbook_new_revision = 'new_rev_123'
+        task.job_private_data_dir = None
+
+        task.post_run_hook(instance, 'successful')
+
+        marker_path = os.path.join(project_path, '.scm_revision')
+        assert os.path.exists(marker_path)
+        with open(marker_path) as f:
+            assert f.read() == 'new_rev_123'
+
+    @mock.patch('awx.main.tasks.jobs.RunProjectUpdate.release_lock')
+    @mock.patch('awx.main.tasks.jobs.BaseTask.post_run_hook')
+    def test_does_not_write_marker_for_git(self, mock_super_hook, mock_release, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+
+        instance = mock.Mock()
+        instance.scm_type = 'git'
+        instance.launch_type = 'sync'
+        instance.job_type = 'run'
+        instance.job_tags = 'update_git'
+        instance.get_project_path.return_value = project_path
+        instance.get_cache_path.return_value = str(tmp_path / 'cache')
+        instance.project = mock.Mock()
+        instance.project.scm_type = 'git'
+        instance.log_format = 'test'
+
+        task = jobs.RunProjectUpdate()
+        task.runner_callback = mock.Mock()
+        task.runner_callback.playbook_new_revision = 'abc123'
+        task.job_private_data_dir = None
+
+        task.post_run_hook(instance, 'successful')
+
+        marker_path = os.path.join(project_path, '.scm_revision')
+        assert not os.path.exists(marker_path)
+
+    @mock.patch('awx.main.tasks.jobs.RunProjectUpdate.release_lock')
+    @mock.patch('awx.main.tasks.jobs.BaseTask.post_run_hook')
+    def test_does_not_follow_symlink_when_writing_marker(self, mock_super_hook, mock_release, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+        target_file = str(tmp_path / 'target')
+        with open(target_file, 'w') as f:
+            f.write('original content')
+        os.symlink(target_file, os.path.join(project_path, '.scm_revision'))
+
+        instance = mock.Mock()
+        instance.scm_type = 'insights'
+        instance.launch_type = 'sync'
+        instance.job_type = 'run'
+        instance.job_tags = 'update_insights'
+        instance.get_project_path.return_value = project_path
+        instance.get_cache_path.return_value = str(tmp_path / 'cache')
+        instance.project = mock.Mock()
+        instance.project.scm_type = 'insights'
+        instance.log_format = 'test'
+
+        task = jobs.RunProjectUpdate()
+        task.runner_callback = mock.Mock()
+        task.runner_callback.playbook_new_revision = 'new_rev'
+        task.job_private_data_dir = None
+
+        task.post_run_hook(instance, 'successful')
+
+        with open(target_file) as f:
+            assert f.read() == 'original content'
+
+    @mock.patch('awx.main.tasks.jobs.RunProjectUpdate.release_lock')
+    @mock.patch('awx.main.tasks.jobs.BaseTask.post_run_hook')
+    def test_removes_marker_on_failed_sync(self, mock_super_hook, mock_release, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+        marker_path = os.path.join(project_path, '.scm_revision')
+        with open(marker_path, 'w') as f:
+            f.write('old_rev')
+
+        instance = mock.Mock()
+        instance.scm_type = 'insights'
+        instance.launch_type = 'sync'
+        instance.job_type = 'run'
+        instance.job_tags = 'update_insights'
+        instance.get_project_path.return_value = project_path
+        instance.get_cache_path.return_value = str(tmp_path / 'cache')
+        instance.project = mock.Mock()
+        instance.project.scm_type = 'insights'
+        instance.log_format = 'test'
+
+        task = jobs.RunProjectUpdate()
+        task.runner_callback = mock.Mock()
+        task.runner_callback.playbook_new_revision = None
+        task.job_private_data_dir = None
+
+        task.post_run_hook(instance, 'failed')
+
+        assert not os.path.exists(marker_path)
+
+    @mock.patch('awx.main.tasks.jobs.RunProjectUpdate.release_lock')
+    @mock.patch('awx.main.tasks.jobs.BaseTask.post_run_hook')
+    def test_no_error_removing_marker_when_none_exists(self, mock_super_hook, mock_release, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+
+        instance = mock.Mock()
+        instance.scm_type = 'insights'
+        instance.launch_type = 'sync'
+        instance.job_type = 'run'
+        instance.job_tags = 'update_insights'
+        instance.get_project_path.return_value = project_path
+        instance.get_cache_path.return_value = str(tmp_path / 'cache')
+        instance.project = mock.Mock()
+        instance.project.scm_type = 'insights'
+        instance.log_format = 'test'
+
+        task = jobs.RunProjectUpdate()
+        task.runner_callback = mock.Mock()
+        task.runner_callback.playbook_new_revision = None
+        task.job_private_data_dir = None
+
+        task.post_run_hook(instance, 'failed')
+
+
+@mock.patch('awx.main.tasks.jobs.RunProjectUpdate.make_local_copy')
+@mock.patch('awx.main.tasks.jobs.RunProjectUpdate.run')
+@mock.patch('awx.main.tasks.jobs.RunProjectUpdate.__init__', return_value=None)
+@mock.patch('awx.main.tasks.jobs.SourceControlMixin.spawn_project_sync')
+@mock.patch('awx.main.tasks.jobs.SourceControlMixin.get_sync_needs')
+def test_sync_and_copy_without_lock_calls_make_local_copy(get_sync_needs, spawn_sync, pu_init, pu_run, make_copy, mock_me):
+    """make_local_copy must be called in sync_and_copy_without_lock after a successful sync,
+    not deferred to post_run_hook where cache-management errors could silently prevent it."""
+    get_sync_needs.return_value = ['update_insights']
+
+    local_sync = mock.Mock()
+    local_sync.scm_revision = 'abc123'
+    local_sync.status = 'successful'
+    spawn_sync.return_value = local_sync
+
+    project = mock.Mock()
+    project.scm_type = 'insights'
+
+    task = jobs.RunJob()
+    task.instance = mock.Mock(spec=Job)
+    task.instance.pk = 1
+    task.update_model = mock.Mock(return_value=task.instance)
+
+    task.sync_and_copy_without_lock(project, '/fake/private_data_dir')
+
+    make_copy.assert_called_once_with(local_sync, '/fake/private_data_dir')
+
+
+@mock.patch('awx.main.tasks.jobs.RunProjectUpdate.make_local_copy')
+@mock.patch('awx.main.tasks.jobs.RunProjectUpdate.run')
+@mock.patch('awx.main.tasks.jobs.RunProjectUpdate.__init__', return_value=None)
+@mock.patch('awx.main.tasks.jobs.SourceControlMixin.spawn_project_sync')
+@mock.patch('awx.main.tasks.jobs.SourceControlMixin.get_sync_needs')
+def test_sync_and_copy_without_lock_skips_copy_on_non_successful_sync(get_sync_needs, spawn_sync, pu_init, pu_run, make_copy, mock_me):
+    """make_local_copy must not be called when the sync status is not successful,
+    e.g. when receptor returns early due to quota exhaustion."""
+    get_sync_needs.return_value = ['update_insights']
+
+    local_sync = mock.Mock()
+    local_sync.status = 'pending'
+    local_sync.name = 'Test Sync'
+    local_sync.id = 42
+    spawn_sync.return_value = local_sync
+
+    project = mock.Mock()
+    project.scm_type = 'insights'
+
+    task = jobs.RunJob()
+    task.instance = mock.Mock(spec=Job)
+    task.instance.pk = 1
+    task.update_model = mock.Mock(return_value=task.instance)
+
+    with pytest.raises(RuntimeError, match='Project sync failed with status: pending'):
+        task.sync_and_copy_without_lock(project, '/fake/private_data_dir')
+
+    make_copy.assert_not_called()
+
+
 class TestClearProjectCachePreservesReqcache:
     def test_reqcache_entries_preserved(self, tmp_path):
         cache_dir = tmp_path / 'cache'
@@ -2533,3 +3009,55 @@ def test_administrative_workunit_reaper(work_unit_data, expected_function_call):
         simple_command.assert_called()
     else:
         simple_command.assert_not_called()
+
+
+def test_administrative_workunit_reaper_continues_past_a_forgotten_unit():
+    """Same wedge as `awx_receptor_workunit_reaper`: receptor lists a cleanup unit whose remote
+    has forgotten it, `work release` raises, and `work_list.items()` iterates in insertion order,
+    so the units behind the first failure are never reaped on any later pass either."""
+    work_list = {
+        'forgotten': {'ExtraData': {'RemoteWorkType': 'ansible-runner', 'RemoteParams': {'params': '--worker-info'}}, 'StateName': 'Succeeded'},
+        'healthy': {'ExtraData': {'RemoteWorkType': 'ansible-runner', 'RemoteParams': {'params': '--worker-info'}}, 'StateName': 'Succeeded'},
+    }
+    calls = []
+
+    def simple_command(command):
+        calls.append(command)
+        if command == 'work release forgotten':
+            raise RuntimeError('error releasing remote unit:  unknown work unit forgotten')
+
+    with mock.patch('awx.main.tasks.receptor.get_receptor_ctl') as mock_get_receptor_ctl:
+        mock_get_receptor_ctl.return_value = mock.MagicMock(simple_command=mock.MagicMock(side_effect=simple_command))
+        receptor.administrative_workunit_reaper(work_list=work_list)
+
+    assert 'work release healthy' in calls
+
+
+def test_administrative_workunit_reaper_resets_the_connection_after_a_failure():
+    """Guarding the release is not enough: an `ERROR:` reply leaves receptorctl's socket one line
+    behind, so the next release reads the previous reply and fails on garbage. Measured on the
+    cluster as `Expecting value: line 1 column 1 (char 0)` for every unit after the first failure.
+    """
+    work_list = {
+        'forgotten': {'ExtraData': {'RemoteWorkType': 'ansible-runner', 'RemoteParams': {'params': '--worker-info'}}, 'StateName': 'Succeeded'},
+        'healthy': {'ExtraData': {'RemoteWorkType': 'ansible-runner', 'RemoteParams': {'params': '--worker-info'}}, 'StateName': 'Succeeded'},
+    }
+    released = []
+    state = {'desynced': False}
+
+    def simple_command(command):
+        unit_id = command.rsplit(' ', 1)[1]
+        if state['desynced']:
+            raise ValueError('Expecting value: line 1 column 1 (char 0)')
+        if unit_id == 'forgotten':
+            state['desynced'] = True
+            raise RuntimeError('error releasing remote unit:  unknown work unit forgotten')
+        released.append(unit_id)
+
+    ctl = mock.MagicMock(simple_command=mock.MagicMock(side_effect=simple_command))
+    ctl.close.side_effect = lambda: state.update(desynced=False)
+
+    with mock.patch('awx.main.tasks.receptor.get_receptor_ctl', return_value=ctl):
+        receptor.administrative_workunit_reaper(work_list=work_list)
+
+    assert released == ['healthy']

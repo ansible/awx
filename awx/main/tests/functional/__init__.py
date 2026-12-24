@@ -74,7 +74,7 @@ def app_post_migration(sender, app_config, **kwargs):
         """)
 
 
-if settings.DATABASES['default']['ENGINE'] == 'django.db.backends.sqlite3':
+if settings.DATABASES['default']['ENGINE'] in ('django.db.backends.sqlite3', 'ansible_base.backends.sqlite3'):
     post_migrate.connect(app_post_migration, sender=apps.get_app_config('main'))
 
 
