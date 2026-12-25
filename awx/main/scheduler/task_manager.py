@@ -374,6 +374,10 @@ class DependencyManager(TaskBase):
             if "inventory_sources_already_updated" in start_args and inventory_source.id in start_args['inventory_sources_already_updated']:
                 continue
             latest_inventory_update = inventory_source.inventory_updates.order_by("-created").first()
+            # Import writes into one shared inventory. An older matching update cannot
+            # satisfy the dependency after a newer update for a different source ref.
+            if latest_inventory_update and inventory_source.source == 'scm' and latest_inventory_update.scm_branch != inventory_source.scm_branch:
+                latest_inventory_update = None
             if self.should_update_again(latest_inventory_update, inventory_source.update_cache_timeout):
                 inventory_task = inventory_source.create_inventory_update(_eager_fields=dict(launch_type='dependency'))
                 inventory_task.signal_start()
