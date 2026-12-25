@@ -86,13 +86,11 @@ class InventoryDetail(RelatedJobsPreventDeleteMixin, RetrieveUpdateDestroyAPIVie
 
     def update(self, request, *args, **kwargs):
         obj = self.get_object()
-        kind = self.request.data.get('kind') or kwargs.get('kind')
+        kind = self.request.data.get('kind', kwargs.get('kind'))
 
         # Do not allow changes to an Inventory kind.
         if kind is not None and obj.kind != kind:
-            return Response(
-                dict(error=_('You cannot turn a regular inventory into a "smart" or "constructed" inventory.')), status=status.HTTP_405_METHOD_NOT_ALLOWED
-            )
+            return Response(dict(error=_('Inventory kind cannot be changed after creation.')), status=status.HTTP_405_METHOD_NOT_ALLOWED)
         return super(InventoryDetail, self).update(request, *args, **kwargs)
 
     def destroy(self, request, *args, **kwargs):
@@ -130,6 +128,8 @@ class InventoryInputInventoriesList(SubListAttachDetachAPIView):
     resource_purpose = 'input inventories of a constructed inventory'
 
     def is_valid_relation(self, parent, sub, created=False):
+        if sub.kind == 'project':
+            raise serializers.ValidationError({'error': _('Project inventories have no shared hosts to import.')})
         if sub.kind == 'constructed':
             raise serializers.ValidationError({'error': 'You cannot add a constructed inventory to another constructed inventory.'})
 
