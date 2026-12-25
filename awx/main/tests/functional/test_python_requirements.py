@@ -25,6 +25,8 @@ def test_bootstrap_consistent():
     for req in bootstrap_reqs:
         boot_req_name, _ = req.split('=', 1)
         for line in req_data.split('\n'):
+            # hashed uv export: "name==version \" followed by --hash lines
+            line = line.removesuffix(' \\')
             if '=' not in line:
                 continue
             req_name, _ = line.split('=', 1)

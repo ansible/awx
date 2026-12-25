@@ -1,0 +1,52 @@
+---
+name: Bump git requirements
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 6 * * 1' # Mondays @ 6 AM
+permissions:
+  pull-requests: write
+  contents: write
+jobs:
+  bump-git-requirements:
+    if: (github.repository_owner == 'ansible' && endsWith(github.repository, 'awx')) || github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository code
+        uses: actions/checkout@v4
+        with:
+          show-progress: false
+
+      - name: Install uv
+        run: python3 -m pip install --user uv==0.13.13
+
+      - name: Move git requirements to the newest commit on their branch
+        run: make bump_git_requirements
+
+      - name: Create Pull Request
+        uses: peter-evans/create-pull-request@c5a7806660adbe173f04e3e038b0ccdcd758773c # v6
+        with:
+          base: devel
+          branch: bump-git-requirements
+          title: Bump git requirements to the latest commits
+          body: |
+            ##### SUMMARY
+            Automated by .github/workflows/bump_git_requirements.yml
+
+            Moves ansible-runner, django-ansible-base, awx-plugins-core, awx-plugins-interfaces
+            and system-certifi to the newest commit on their tracked branch (`make bump_git_requirements`).
+            See the `uv.lock` diff for the old and new commits.
+
+            ##### ISSUE TYPE
+            - Bug, Docs Fix or other nominal change
+
+            ##### COMPONENT NAME
+            - API
+          commit-message: |
+            Bump git requirements to the latest commits
+          signoff: true
+          add-paths: |
+            requirements/uv.lock
+            requirements/requirements.txt
+            requirements/requirements_dev.txt
+            requirements/requirements_mssql.txt
