@@ -210,6 +210,11 @@ from ..module_utils.controller_api import ControllerAPIModule
 
 
 def main():
+    """Create, update, or destroy Controller credentials via the API.
+
+    When state is absent and the named credential_type does not exist,
+    exit successfully because a credential cannot exist without its type.
+    """
     # Any additional arguments that are not fields of the item can be added here
     argument_spec = dict(
         name=dict(required=True),
@@ -245,7 +250,17 @@ def main():
     team = module.params.get('team')
     state = module.params.get('state')
 
-    cred_type_id = module.resolve_name_to_id('credential_types', credential_type)
+    # A credential cannot exist without its credential type. When deleting, a missing
+    # type means the credential is already absent — succeed instead of failing the lookup.
+    cred_type = module.get_one(
+        'credential_types',
+        name_or_id=credential_type,
+        allow_none=(state == 'absent'),
+    )
+    if cred_type is None:
+        module.exit_json(**module.json_output)
+    cred_type_id = cred_type['id']
+
     if organization:
         org_id = module.resolve_name_to_id('organizations', organization)
 
