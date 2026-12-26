@@ -85,11 +85,24 @@ RUN --mount=type=ssh cd /tmp && make requirements_awx
 ARG VERSION
 ARG SETUPTOOLS_SCM_PRETEND_VERSION
 
+# SQL Server tech preview layer (ANSTRAT-1887): one image flavor — the layer
+# is unconditional (dev images included, so the docker-compose mssql_enabled
+# profile can load the backend) because the mssql stack is inert on
+# PostgreSQL deployments (every consumer imports lazily behind a vendor
+# check), and the EULA-bearing MS ODBC driver arrives via the same
+# mssql-python-odbc pip wheel that tools/scripts/run-mssql-tests.sh installs.
+# Installed before the dev requirements so their newer pins (e.g.
+# typing-extensions, idna) win over this independently-resolved lockfile.
+ADD requirements/requirements_mssql.txt /tmp/requirements/
+RUN cd /tmp && make requirements_awx_mssql
+
 {% if (build_dev|bool) or (kube_dev|bool) %}
 ADD requirements/requirements_dev.txt /tmp/requirements
 RUN cd /tmp && make requirements_awx_dev
-{% else %}
+{% endif %}
 
+
+{% if not ((build_dev|bool) or (kube_dev|bool)) %}
 # Copy source into builder, build sdist, install it into awx venv
 COPY . /tmp/src/
 WORKDIR /tmp/src/
@@ -136,6 +149,7 @@ RUN dnf -y update && dnf install -y 'dnf-command(config-manager)' && \
     krb5-workstation \
     nginx \
     postgresql \
+    unixODBC \
     python3.12 \
     "python3.12-devel" \
     "python3.12-pip*" \
@@ -184,7 +198,7 @@ RUN dnf module -y enable nodejs:18 && dnf module -y install nodejs:18/common && 
     unzip
 
 RUN pip3.12 install -vv git+https://github.com/coderanger/supervisor-stdout.git@973ba19967cdaf46d9c1634d1675fc65b9574f6e
-RUN pip3.12 install -vv ruff setuptools-scm build
+RUN pip3.12 install -vv 'ruff~=0.16.0' setuptools-scm build
 
 # This package randomly fails to download.
 # It is nice to have in the dev env, but not necessary.
@@ -197,6 +211,10 @@ RUN dnf install -y epel-next-release && dnf install -y inotify-tools && dnf remo
 # Copy app from builder
 COPY --from=builder /var/lib/awx /var/lib/awx
 
+# Register the MS ODBC driver (SQL Server tech preview) with unixODBC; the
+# venv copied above provides the mssql-python-odbc driver library.
+COPY tools/scripts/register_msodbc_driver.sh /tmp/register_msodbc_driver.sh
+RUN bash /tmp/register_msodbc_driver.sh && rm -f /tmp/register_msodbc_driver.sh
 RUN ln -s /var/lib/awx/venv/awx/bin/awx-manage /usr/bin/awx-manage
 
 {% if build_dev|bool %}

@@ -244,6 +244,27 @@ def test_workflow_approval_node_copy(workflow_job_template, post, get, admin, or
 
 
 @pytest.mark.django_db
+def test_copy_post_requires_read_access(post, project, inventory, admin, alice, organization):
+    jt = JobTemplate.objects.create(
+        name='private-jt',
+        project=project,
+        inventory=inventory,
+        organization=organization,
+    )
+    copy_url = reverse('api:job_template_copy', kwargs={'pk': jt.pk})
+
+    project.use_role.members.add(alice)
+    inventory.use_role.members.add(alice)
+
+    post(copy_url, {'name': 'stolen copy'}, alice, expect=403)
+
+    jt_copy_pk = post(copy_url, {'name': 'legit copy'}, admin, expect=201).data['id']
+    jt_copy = JobTemplate.objects.get(pk=jt_copy_pk)
+    assert jt_copy.name == 'legit copy'
+    assert jt_copy.created_by == admin
+
+
+@pytest.mark.django_db
 def test_credential_copy(post, get, machine_credential, credentialtype_ssh, admin):
     assert get(reverse('api:credential_copy', kwargs={'pk': machine_credential.pk}), admin, expect=200).data['can_copy'] is True
     credential_copy_pk = post(reverse('api:credential_copy', kwargs={'pk': machine_credential.pk}), {'name': 'copied credential'}, admin, expect=201).data['id']
@@ -253,6 +274,45 @@ def test_credential_copy(post, get, machine_credential, credentialtype_ssh, admi
     assert credential_copy.credential_type == credentialtype_ssh
     assert credential_copy.inputs['username'] == machine_credential.inputs['username']
     assert decrypt_field(credential_copy, 'password') == decrypt_field(machine_credential, 'password')
+
+
+@pytest.mark.django_db
+def test_credential_without_org_copy_denied(post, get, credential, alice):
+    """A copy keeps only the organization, so even an admin of a credential
+    without one cannot copy it; the copy endpoint and user_capabilities agree"""
+    credential.admin_role.members.add(alice)
+    assert get(reverse('api:credential_copy', kwargs={'pk': credential.pk}), alice, expect=200).data['can_copy'] is False
+    detail = get(reverse('api:credential_detail', kwargs={'pk': credential.pk}), alice, expect=200).data
+    assert detail['summary_fields']['user_capabilities']['copy'] is False
+    post(reverse('api:credential_copy', kwargs={'pk': credential.pk}), {'name': 'copied-by-alice'}, alice, expect=403)
+
+
+@pytest.mark.django_db
+def test_org_credential_copy_rbac(post, get, org_credential, alice):
+    """Org member alone is denied copy; org credential_admin_role grants it.
+
+    Both the copy endpoint (can_copy) and the detail API (user_capabilities.copy)
+    must reflect the same RBAC decision (AAP-64683).
+
+    auditor_role is in Credential.read_role (via organization.auditor_role), so
+    GETs return 200; it does not flow into admin_role or credential_admin_role,
+    so copy is correctly denied. After joining credential_admin_role,
+    user_capabilities.copy must report True too; unfixed code returned
+    can_copy=True on the copy endpoint but user_capabilities.copy=False here.
+    """
+    org_credential.organization.auditor_role.members.add(alice)
+    assert get(reverse('api:credential_copy', kwargs={'pk': org_credential.pk}), alice, expect=200).data['can_copy'] is False
+    detail = get(reverse('api:credential_detail', kwargs={'pk': org_credential.pk}), alice, expect=200).data
+    assert detail['summary_fields']['user_capabilities']['copy'] is False
+
+    org_credential.organization.credential_admin_role.members.add(alice)
+    assert get(reverse('api:credential_copy', kwargs={'pk': org_credential.pk}), alice, expect=200).data['can_copy'] is True
+    detail = get(reverse('api:credential_detail', kwargs={'pk': org_credential.pk}), alice, expect=200).data
+    assert detail['summary_fields']['user_capabilities']['copy'] is True
+    copy_id = post(reverse('api:credential_copy', kwargs={'pk': org_credential.pk}), {'name': 'copied-by-alice'}, alice, expect=201).data['id']
+    credential_copy = type(org_credential).objects.get(pk=copy_id)
+    assert credential_copy.organization == org_credential.organization
+    assert credential_copy.credential_type == org_credential.credential_type
 
 
 @pytest.mark.django_db

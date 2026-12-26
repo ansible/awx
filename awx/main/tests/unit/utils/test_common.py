@@ -125,6 +125,19 @@ def test_is_testing():
     assert common.is_testing() is True
 
 
+@pytest.mark.parametrize('settings_module', ['awx.main.tests.settings_for_test', 'awx.main.tests.mssql_settings'])
+def test_is_testing_settings_modules(settings_module, monkeypatch):
+    monkeypatch.setenv('DJANGO_SETTINGS_MODULE', settings_module)
+    common.is_testing.cache_clear()
+    assert common.is_testing(argv=('awx-manage', 'runserver')) is True
+
+
+def test_is_testing_production_settings(monkeypatch):
+    monkeypatch.setenv('DJANGO_SETTINGS_MODULE', 'awx.settings.production')
+    common.is_testing.cache_clear()
+    assert common.is_testing(argv=('awx-manage', 'runserver')) is False
+
+
 @pytest.mark.parametrize("model_type,model_class", [(name, cls) for cls, name in TEST_MODELS])
 def test_get_capacity_type(model_type, model_class):
     if model_type in ('job', 'ad_hoc_command', 'inventory_update', 'job_template'):

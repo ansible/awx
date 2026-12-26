@@ -2,10 +2,12 @@ import collections
 import os
 import sqlite3
 import unittest
+from unittest import mock
 
 import pytest
 
 import awx
+from awx.main.utils import db
 from awx.main.db.profiled_pg.base import RecordedQueryLog
 from awx.main.utils.db import db_requirement_violations
 
@@ -213,3 +215,39 @@ def test_db_requirement_violations_postgresql_edge_case_version(mocker):
     result = db_requirement_violations()
 
     assert result is None
+
+
+class TestDbRequirementViolations:
+    """The production-mode gate: postgres version floor enforced, microsoft
+    admitted (tech preview), everything else rejected in production."""
+
+    def test_microsoft_allowed_in_production(self):
+        with mock.patch.object(db, 'connection') as conn, mock.patch.object(db, 'MODE', 'production'):
+            conn.vendor = 'microsoft'
+            assert db.db_requirement_violations() is None
+
+    def test_microsoft_allowed_in_development(self):
+        with mock.patch.object(db, 'connection') as conn, mock.patch.object(db, 'MODE', 'development'):
+            conn.vendor = 'microsoft'
+            assert db.db_requirement_violations() is None
+
+    def test_sqlite_rejected_in_production(self):
+        with mock.patch.object(db, 'connection') as conn, mock.patch.object(db, 'MODE', 'production'):
+            conn.vendor = 'sqlite'
+            result = db.db_requirement_violations()
+            assert result is not None
+            assert 'not supported' in result
+
+    def test_postgres_version_floor_enforced(self):
+        with mock.patch.object(db, 'connection') as conn, mock.patch.object(db, 'MODE', 'production'):
+            conn.vendor = 'postgresql'
+            conn.pg_version = 110009  # PG 11
+            result = db.db_requirement_violations()
+            assert result is not None
+            assert 'postgres version 12' in result
+
+    def test_postgres_current_version_passes(self):
+        with mock.patch.object(db, 'connection') as conn, mock.patch.object(db, 'MODE', 'production'):
+            conn.vendor = 'postgresql'
+            conn.pg_version = 150004
+            assert db.db_requirement_violations() is None

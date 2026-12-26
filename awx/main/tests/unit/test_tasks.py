@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 import json
 import os
+import tarfile
 from pathlib import Path
 
 import fcntl
 from unittest import mock
+import git
 import pytest
 import yaml
 
@@ -31,6 +33,7 @@ from awx.main.models import (
     build_safe_env,
 )
 from awx.main.models.credential import HIDDEN_PASSWORD, ManagedCredentialType
+from awx.main.redact import UriCleaner
 
 from awx.main.tasks import jobs, system, receptor
 from awx.main.utils import encrypt_field, encrypt_value
@@ -512,7 +515,10 @@ class TestGenericRun:
         task.runner_callback.status_handler({'status': 'starting'}, runner_config)
 
         task.runner_callback.update_model.assert_called_with(
-            1, job_args=json.dumps({'foo': 'bar'}), job_cwd='/foobar', job_env={'switch': 'blade', 'foot': 'ball', 'secret_key': 'redacted_value'}
+            1,
+            job_args=json.dumps({'foo': 'bar'}),
+            job_cwd='/foobar',
+            job_env={'switch': 'blade', 'foot': 'ball', 'secret_key': 'redacted_value'},
         )
 
     def test_created_by_extra_vars(self, mock_me):
@@ -556,6 +562,164 @@ class TestGenericRun:
             with mock.patch.object(task, 'build_credentials_list', return_value=[], autospec=True):
                 env = task.build_env(job, private_data_dir)
         assert env['FOO'] == 'BAR'
+
+    @pytest.mark.parametrize(
+        'value,expected',
+        [
+            ('True', True),
+            ('true', True),
+            ('1', True),
+            ('yes', True),
+            ('on', True),
+            ('y', True),
+            ('t', True),
+            ('False', False),
+            ('0', False),
+            ('', False),
+        ],
+    )
+    def test_env_flag_enabled(self, value, expected):
+        """Truthy spellings match strtobool; other strings are False."""
+        assert jobs.env_flag_enabled({'RUNNER_OMIT_EVENTS': value}, 'RUNNER_OMIT_EVENTS') is expected
+
+    def test_env_flag_enabled_missing_key(self):
+        """A missing or unrelated key is False, not an error."""
+        assert jobs.env_flag_enabled({}, 'RUNNER_OMIT_EVENTS') is False
+        assert jobs.env_flag_enabled({'RUNNER_ONLY_FAILED_EVENTS': 'True'}, 'RUNNER_OMIT_EVENTS') is False
+
+    @pytest.mark.django_db
+    @pytest.mark.parametrize(
+        'task_env,omit_expected,only_failed_expected',
+        [
+            ({'RUNNER_OMIT_EVENTS': 'True', 'RUNNER_ONLY_FAILED_EVENTS': 'yes'}, True, True),
+            ({'RUNNER_OMIT_EVENTS': 'False', 'RUNNER_ONLY_FAILED_EVENTS': '0'}, False, False),
+            ({}, False, False),
+        ],
+    )
+    def test_run_passes_omit_event_flags_to_receptor(
+        self, patch_Job, execution_environment, mock_me, mock_create_partition, private_data_dir, task_env, omit_expected, only_failed_expected
+    ):
+        """AWX_TASK_ENV runner flags must be forwarded as ansible-runner constructor params."""
+        job = Job(pk=1, id=1, status='running', inventory=Inventory(), project=Project(local_path='/projects/_23_foo'), playbook='site.yml')
+        job.websocket_emit_status = mock.Mock()
+        job.send_notification_templates = mock.Mock()
+        job.log_lifecycle = mock.Mock()
+        job.execution_environment = execution_environment
+        job.resolve_execution_environment = mock.Mock(return_value=execution_environment)
+        job.cancel_flag = False
+
+        task = jobs.RunJob()
+        task.instance = job
+        task.update_model = mock.Mock(return_value=job)
+        task.build_private_data_dir = mock.Mock(return_value=private_data_dir)
+        task.build_project_dir = mock.Mock()
+        task.build_extra_vars_file = mock.Mock()
+        task.build_inventory = mock.Mock(return_value=os.path.join(private_data_dir, 'inventory', 'hosts'))
+        task.post_run_hook = mock.Mock()
+
+        receptor_job = mock.Mock()
+        receptor_job.run.return_value = mock.Mock(status='successful', rc=0)
+        receptor_job.unit_id = 'wu-1'
+        receptor_job.receptor_ctl = None
+
+        with (
+            mock.patch('awx.main.tasks.jobs.settings.AWX_TASK_ENV', task_env),
+            mock.patch('awx.main.tasks.jobs.settings.AWX_ISOLATION_BASE_PATH', private_data_dir),
+            mock.patch('awx.main.tasks.jobs.evaluate_policy'),
+            mock.patch('awx.main.tasks.jobs.flag_enabled', return_value=False),
+            mock.patch('awx.main.tasks.jobs.AWXReceptorJob', return_value=receptor_job) as mock_receptor_cls,
+            mock.patch('awx.main.tasks.jobs._finalize_job_run', return_value=job),
+            mock.patch.object(task, 'build_credentials_list', return_value=[]),
+            mock.patch.object(task.model.objects, 'get', return_value=job),
+        ):
+            task.run(1)
+
+        mock_receptor_cls.assert_called_once()
+        params = mock_receptor_cls.call_args[0][1]
+        assert params['omit_event_data'] is omit_expected
+        assert params['only_failed_event_data'] is only_failed_expected
+        for key, value in task_env.items():
+            assert params['envvars'][key] == value
+
+    @pytest.mark.django_db
+    @pytest.mark.usefixtures('patch_Organization')
+    @pytest.mark.parametrize(
+        'task_env',
+        [
+            {'RUNNER_OMIT_EVENTS': 'True'},
+            {'RUNNER_ONLY_FAILED_EVENTS': 'True'},
+            {'RUNNER_OMIT_EVENTS': 'True', 'RUNNER_ONLY_FAILED_EVENTS': 'yes'},
+        ],
+    )
+    def test_run_keeps_omit_event_flags_disabled_for_project_update(self, execution_environment, mock_me, mock_create_partition, private_data_dir, task_env):
+        """Project updates keep event metadata even when global omission flags are enabled."""
+        project_update = ProjectUpdate(pk=1, id=1, status='running', project=Project(pk=1, organization=Organization(pk=1)))
+        project_update.websocket_emit_status = mock.Mock()
+        project_update.send_notification_templates = mock.Mock()
+        project_update.log_lifecycle = mock.Mock()
+        project_update.execution_environment = execution_environment
+        project_update.resolve_execution_environment = mock.Mock(return_value=execution_environment)
+        project_update.cancel_flag = False
+        project_update.scm_type = 'git'
+
+        task = jobs.RunProjectUpdate()
+        task.instance = project_update
+        task.update_model = mock.Mock(return_value=project_update)
+        task.build_private_data_dir = mock.Mock(return_value=private_data_dir)
+        task.build_project_dir = mock.Mock()
+        task.build_extra_vars_file = mock.Mock()
+        task.build_private_data_files = mock.Mock(return_value=({}, None))
+        task.pre_run_hook = mock.Mock()
+        task.post_run_hook = mock.Mock()
+
+        receptor_job = mock.Mock()
+        receptor_job.run.return_value = mock.Mock(status='successful', rc=0)
+        receptor_job.unit_id = 'wu-1'
+        receptor_job.receptor_ctl = None
+
+        with (
+            mock.patch('awx.main.tasks.jobs.settings.AWX_TASK_ENV', task_env),
+            mock.patch('awx.main.tasks.jobs.settings.AWX_ISOLATION_BASE_PATH', private_data_dir),
+            mock.patch('awx.main.tasks.jobs.evaluate_policy'),
+            mock.patch('awx.main.tasks.jobs.flag_enabled', return_value=False),
+            mock.patch('awx.main.tasks.jobs.AWXReceptorJob', return_value=receptor_job) as mock_receptor_cls,
+            mock.patch('awx.main.tasks.jobs._finalize_job_run', return_value=project_update),
+            mock.patch.object(task, 'build_credentials_list', return_value=[]),
+            mock.patch.object(task.model.objects, 'get', return_value=project_update),
+        ):
+            task.run(1)
+
+        mock_receptor_cls.assert_called_once()
+        params = mock_receptor_cls.call_args[0][1]
+        assert params['omit_event_data'] is False
+        assert params['only_failed_event_data'] is False
+        for key, value in task_env.items():
+            assert params['envvars'][key] == value
+
+        # Flags stay off so the project-update callback still sees task_action / scm_version.
+        task.runner_callback.dispatcher = mock.Mock()
+        task.runner_callback.event_data_key = 'project_update_id'
+        task.runner_callback.wrapup_event_type = 'playbook_on_stats'
+        scm_url = 'https://scmuser:scmpass@git.example.com/org/repo.git'
+        task.runner_callback.event_handler(
+            {
+                'event': 'runner_on_failed',
+                'stdout': f'failed: {scm_url}',
+                'event_data': {'task_action': 'git', 'res': {'msg': f'Failed to clone {scm_url}'}},
+            }
+        )
+        dispatched = json.dumps(task.runner_callback.dispatcher.dispatch.call_args[0][0])
+        assert 'scmuser' not in dispatched
+        assert 'scmpass' not in dispatched
+        assert UriCleaner.REPLACE_STR in dispatched
+
+        task.runner_callback.event_handler(
+            {
+                'event': 'runner_on_ok',
+                'event_data': {'task_action': 'set_fact', 'res': {'ansible_facts': {'scm_version': 'abc123def'}}},
+            }
+        )
+        assert task.runner_callback.playbook_new_revision == 'abc123def'
 
 
 @pytest.mark.django_db
@@ -1040,6 +1204,7 @@ class TestProjectUpdateGalaxyCredentials(TestJobExecution):
 
         assert task.__vars__['roles_enabled'] is False
         assert task.__vars__['collections_enabled'] is False
+        assert task.__vars__['galaxy_update_on_launch'] is False
         for k in env:
             assert not k.startswith('ANSIBLE_GALAXY_SERVER')
 
@@ -1068,6 +1233,7 @@ class TestProjectUpdateGalaxyCredentials(TestJobExecution):
 
         assert task.__vars__['roles_enabled'] is True
         assert task.__vars__['collections_enabled'] is True
+        assert task.__vars__['galaxy_update_on_launch'] is False
         assert sorted([(k, v) for k, v in env.items() if k.startswith('ANSIBLE_GALAXY')]) == [
             ('ANSIBLE_GALAXY_SERVER_LIST', 'server0'),
             ('ANSIBLE_GALAXY_SERVER_SERVER0_URL', 'https://galaxy.ansible.com/'),
@@ -1103,6 +1269,68 @@ class TestProjectUpdateGalaxyCredentials(TestJobExecution):
             ('ANSIBLE_GALAXY_SERVER_SERVER1_TOKEN', 'secret123'),
             ('ANSIBLE_GALAXY_SERVER_SERVER1_URL', 'https://cloud.redhat.com/api/automation-hub/'),
         ]
+
+    def test_galaxy_update_on_launch_enabled(self, private_data_dir, project_update, mock_me):
+        """Test that galaxy_update_on_launch is passed to extra vars when enabled"""
+
+        class RunProjectUpdate(jobs.RunProjectUpdate):
+            __vars__ = {}
+
+            def _write_extra_vars_file(self, private_data_dir, extra_vars, *kw):
+                self.__vars__ = extra_vars
+
+        # Set up project with galaxy_update_on_launch enabled
+        project_update.project.galaxy_update_on_launch = True
+
+        # Add galaxy credentials to enable galaxy functionality
+        credential_type = CredentialType.defaults['galaxy_api_token']()
+        public_galaxy = Credential(
+            pk=1,
+            credential_type=credential_type,
+            inputs={
+                'url': 'https://galaxy.ansible.com/',
+            },
+        )
+        project_update.project.organization.galaxy_credentials.add(public_galaxy)
+
+        task = RunProjectUpdate()
+        task.instance = project_update
+
+        with mock.patch.object(Licenser, 'validate', lambda *args, **kw: {}):
+            task.build_extra_vars_file(project_update, private_data_dir)
+
+        assert task.__vars__['galaxy_update_on_launch'] is True
+
+    def test_galaxy_update_on_launch_disabled(self, private_data_dir, project_update, mock_me):
+        """Test that galaxy_update_on_launch is passed to extra vars when disabled"""
+
+        class RunProjectUpdate(jobs.RunProjectUpdate):
+            __vars__ = {}
+
+            def _write_extra_vars_file(self, private_data_dir, extra_vars, *kw):
+                self.__vars__ = extra_vars
+
+        # Set up project with galaxy_update_on_launch disabled (default)
+        project_update.project.galaxy_update_on_launch = False
+
+        # Add galaxy credentials to enable galaxy functionality
+        credential_type = CredentialType.defaults['galaxy_api_token']()
+        public_galaxy = Credential(
+            pk=1,
+            credential_type=credential_type,
+            inputs={
+                'url': 'https://galaxy.ansible.com/',
+            },
+        )
+        project_update.project.organization.galaxy_credentials.add(public_galaxy)
+
+        task = RunProjectUpdate()
+        task.instance = project_update
+
+        with mock.patch.object(Licenser, 'validate', lambda *args, **kw: {}):
+            task.build_extra_vars_file(project_update, private_data_dir)
+
+        assert task.__vars__['galaxy_update_on_launch'] is False
 
 
 @pytest.mark.usefixtures("patch_Organization")
@@ -1767,6 +1995,850 @@ def test_sync_and_copy_get_sync_needs_called_under_shared_lock(get_sync_needs, s
     assert call_order[1] == 'get_sync_needs'
 
 
+class TestGetSyncNeedsRevisionMarker:
+    """Tests for non-git SCM types (insights, svn, archive) using .scm_revision marker files."""
+
+    def _make_task(self, instance_type='Job'):
+        task = jobs.RunJob()
+        task.instance = mock.Mock(spec=Job)
+        task.instance.id = 42
+        task.update_model = mock.Mock(return_value=task.instance)
+        return task
+
+    def test_insights_skips_sync_when_marker_matches(self, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+        with open(os.path.join(project_path, '.scm_revision'), 'w') as f:
+            f.write('abc123')
+
+        project = mock.Mock()
+        project.scm_type = 'insights'
+        project.scm_revision = 'abc123'
+        project.scm_branch = 'main'
+        project.get_project_path.return_value = project_path
+        project.get_cache_path.return_value = str(tmp_path / 'cache')
+        project.cache_id = 'abc123'
+
+        task = self._make_task()
+        sync_needs = task.get_sync_needs(project)
+        assert 'update_insights' not in sync_needs
+
+    def test_insights_syncs_when_marker_mismatch(self, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+        with open(os.path.join(project_path, '.scm_revision'), 'w') as f:
+            f.write('old_revision')
+
+        project = mock.Mock()
+        project.scm_type = 'insights'
+        project.scm_revision = 'new_revision'
+        project.scm_branch = 'main'
+        project.get_project_path.return_value = project_path
+        project.get_cache_path.return_value = str(tmp_path / 'cache')
+        project.cache_id = 'new_revision'
+
+        task = self._make_task()
+        sync_needs = task.get_sync_needs(project)
+        assert 'update_insights' in sync_needs
+
+    def test_insights_syncs_when_no_marker(self, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+
+        project = mock.Mock()
+        project.scm_type = 'insights'
+        project.scm_revision = 'abc123'
+        project.scm_branch = 'main'
+        project.get_project_path.return_value = project_path
+        project.get_cache_path.return_value = str(tmp_path / 'cache')
+        project.cache_id = 'abc123'
+
+        task = self._make_task()
+        sync_needs = task.get_sync_needs(project)
+        assert 'update_insights' in sync_needs
+
+    def test_insights_syncs_when_no_scm_revision(self, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+
+        project = mock.Mock()
+        project.scm_type = 'insights'
+        project.scm_revision = ''
+        project.scm_branch = 'main'
+        project.get_project_path.return_value = project_path
+        project.get_cache_path.return_value = str(tmp_path / 'cache')
+        project.cache_id = ''
+
+        task = self._make_task()
+        sync_needs = task.get_sync_needs(project)
+        assert 'update_insights' in sync_needs
+
+    def test_insights_syncs_on_branch_override(self, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+        with open(os.path.join(project_path, '.scm_revision'), 'w') as f:
+            f.write('abc123')
+
+        project = mock.Mock()
+        project.scm_type = 'insights'
+        project.scm_revision = 'abc123'
+        project.scm_branch = 'main'
+        project.get_project_path.return_value = project_path
+        project.get_cache_path.return_value = str(tmp_path / 'cache')
+        project.cache_id = 'abc123'
+
+        task = self._make_task()
+        sync_needs = task.get_sync_needs(project, scm_branch='other-branch')
+        assert 'update_insights' in sync_needs
+
+    def test_archive_skips_sync_when_marker_matches(self, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+        with open(os.path.join(project_path, '.scm_revision'), 'w') as f:
+            f.write('sha1checksum')
+
+        project = mock.Mock()
+        project.scm_type = 'archive'
+        project.scm_revision = 'sha1checksum'
+        project.scm_branch = 'main'
+        project.get_project_path.return_value = project_path
+        project.get_cache_path.return_value = str(tmp_path / 'cache')
+        project.cache_id = 'sha1checksum'
+
+        task = self._make_task()
+        sync_needs = task.get_sync_needs(project)
+        assert 'update_archive' not in sync_needs
+
+    def test_svn_skips_sync_when_marker_matches(self, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+        with open(os.path.join(project_path, '.scm_revision'), 'w') as f:
+            f.write('12345')
+
+        project = mock.Mock()
+        project.scm_type = 'svn'
+        project.scm_revision = '12345'
+        project.scm_branch = 'main'
+        project.get_project_path.return_value = project_path
+        project.get_cache_path.return_value = str(tmp_path / 'cache')
+        project.cache_id = '12345'
+
+        task = self._make_task()
+        sync_needs = task.get_sync_needs(project)
+        assert 'update_svn' not in sync_needs
+
+
+class TestNeedsSourceUpdate:
+    """Tests for _needs_source_update covering git, inventory update, manual, and missing project paths."""
+
+    def _make_task(self):
+        task = jobs.RunJob()
+        task.instance = mock.Mock(spec=Job)
+        task.instance.id = 42
+        task.update_model = mock.Mock(return_value=task.instance)
+        return task
+
+    def test_inventory_update_always_needs_sync(self, tmp_path):
+        task = jobs.RunJob()
+        task.instance = mock.Mock(spec=InventoryUpdate)
+        task.instance.id = 42
+        task.update_model = mock.Mock(return_value=task.instance)
+
+        project = mock.Mock()
+        project.scm_type = 'insights'
+        assert task._needs_source_update(project, str(tmp_path), False) is True
+
+    def test_manual_project_skips_sync(self, tmp_path):
+        task = self._make_task()
+        project = mock.Mock()
+        project.scm_type = ''
+        assert task._needs_source_update(project, str(tmp_path), False) is False
+
+    def test_missing_project_path_needs_sync(self):
+        task = self._make_task()
+        project = mock.Mock()
+        project.scm_type = 'git'
+        project.id = 1
+        assert task._needs_source_update(project, '/nonexistent/path', False) is True
+
+    def test_branch_override_needs_sync(self, tmp_path):
+        task = self._make_task()
+        project = mock.Mock()
+        project.scm_type = 'insights'
+        assert task._needs_source_update(project, str(tmp_path), True) is True
+
+    def test_no_scm_revision_needs_sync(self, tmp_path):
+        task = self._make_task()
+        project = mock.Mock()
+        project.scm_type = 'insights'
+        project.scm_revision = ''
+        assert task._needs_source_update(project, str(tmp_path), False) is True
+
+    @mock.patch('awx.main.tasks.jobs.git.Repo')
+    def test_git_matching_revision_skips_sync(self, mock_repo, tmp_path):
+        mock_repo.return_value.head.commit.hexsha = 'abc123'
+        task = self._make_task()
+        project = mock.Mock()
+        project.scm_type = 'git'
+        project.scm_revision = 'abc123'
+        assert task._needs_source_update(project, str(tmp_path), False) is False
+
+    @mock.patch('awx.main.tasks.jobs.git.Repo')
+    def test_git_mismatched_revision_needs_sync(self, mock_repo, tmp_path):
+        mock_repo.return_value.head.commit.hexsha = 'abc123'
+        task = self._make_task()
+        project = mock.Mock()
+        project.scm_type = 'git'
+        project.scm_revision = 'def456'
+        assert task._needs_source_update(project, str(tmp_path), False) is True
+
+    @mock.patch('awx.main.tasks.jobs.git.Repo', side_effect=git.exc.InvalidGitRepositoryError)
+    def test_git_invalid_repo_needs_sync(self, mock_repo, tmp_path):
+        task = self._make_task()
+        project = mock.Mock()
+        project.scm_type = 'git'
+        project.scm_revision = 'abc123'
+        assert task._needs_source_update(project, str(tmp_path), False) is True
+
+
+class TestWriteRevisionMarker:
+    """Tests that RunProjectUpdate.post_run_hook writes .scm_revision marker for non-git types."""
+
+    @mock.patch('awx.main.tasks.jobs.RunProjectUpdate.release_lock')
+    @mock.patch('awx.main.tasks.jobs.BaseTask.post_run_hook')
+    def test_writes_marker_for_insights(self, mock_super_hook, mock_release, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+
+        instance = mock.Mock()
+        instance.scm_type = 'insights'
+        instance.launch_type = 'sync'
+        instance.job_type = 'run'
+        instance.job_tags = 'update_insights'
+        instance.get_project_path.return_value = project_path
+        instance.get_cache_path.return_value = str(tmp_path / 'cache')
+        instance.project = mock.Mock()
+        instance.project.scm_type = 'insights'
+        instance.log_format = 'test'
+
+        task = jobs.RunProjectUpdate()
+        task.runner_callback = mock.Mock()
+        task.runner_callback.playbook_new_revision = 'new_rev_123'
+        task.job_private_data_dir = None
+
+        task.post_run_hook(instance, 'successful')
+
+        marker_path = os.path.join(project_path, '.scm_revision')
+        assert os.path.exists(marker_path)
+        with open(marker_path) as f:
+            assert f.read() == 'new_rev_123'
+
+    @mock.patch('awx.main.tasks.jobs.RunProjectUpdate.release_lock')
+    @mock.patch('awx.main.tasks.jobs.BaseTask.post_run_hook')
+    def test_does_not_write_marker_for_git(self, mock_super_hook, mock_release, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+
+        instance = mock.Mock()
+        instance.scm_type = 'git'
+        instance.launch_type = 'sync'
+        instance.job_type = 'run'
+        instance.job_tags = 'update_git'
+        instance.get_project_path.return_value = project_path
+        instance.get_cache_path.return_value = str(tmp_path / 'cache')
+        instance.project = mock.Mock()
+        instance.project.scm_type = 'git'
+        instance.log_format = 'test'
+
+        task = jobs.RunProjectUpdate()
+        task.runner_callback = mock.Mock()
+        task.runner_callback.playbook_new_revision = 'abc123'
+        task.job_private_data_dir = None
+
+        task.post_run_hook(instance, 'successful')
+
+        marker_path = os.path.join(project_path, '.scm_revision')
+        assert not os.path.exists(marker_path)
+
+    @mock.patch('awx.main.tasks.jobs.RunProjectUpdate.release_lock')
+    @mock.patch('awx.main.tasks.jobs.BaseTask.post_run_hook')
+    def test_does_not_follow_symlink_when_writing_marker(self, mock_super_hook, mock_release, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+        target_file = str(tmp_path / 'target')
+        with open(target_file, 'w') as f:
+            f.write('original content')
+        os.symlink(target_file, os.path.join(project_path, '.scm_revision'))
+
+        instance = mock.Mock()
+        instance.scm_type = 'insights'
+        instance.launch_type = 'sync'
+        instance.job_type = 'run'
+        instance.job_tags = 'update_insights'
+        instance.get_project_path.return_value = project_path
+        instance.get_cache_path.return_value = str(tmp_path / 'cache')
+        instance.project = mock.Mock()
+        instance.project.scm_type = 'insights'
+        instance.log_format = 'test'
+
+        task = jobs.RunProjectUpdate()
+        task.runner_callback = mock.Mock()
+        task.runner_callback.playbook_new_revision = 'new_rev'
+        task.job_private_data_dir = None
+
+        task.post_run_hook(instance, 'successful')
+
+        with open(target_file) as f:
+            assert f.read() == 'original content'
+
+    @mock.patch('awx.main.tasks.jobs.RunProjectUpdate.release_lock')
+    @mock.patch('awx.main.tasks.jobs.BaseTask.post_run_hook')
+    def test_removes_marker_on_failed_sync(self, mock_super_hook, mock_release, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+        marker_path = os.path.join(project_path, '.scm_revision')
+        with open(marker_path, 'w') as f:
+            f.write('old_rev')
+
+        instance = mock.Mock()
+        instance.scm_type = 'insights'
+        instance.launch_type = 'sync'
+        instance.job_type = 'run'
+        instance.job_tags = 'update_insights'
+        instance.get_project_path.return_value = project_path
+        instance.get_cache_path.return_value = str(tmp_path / 'cache')
+        instance.project = mock.Mock()
+        instance.project.scm_type = 'insights'
+        instance.log_format = 'test'
+
+        task = jobs.RunProjectUpdate()
+        task.runner_callback = mock.Mock()
+        task.runner_callback.playbook_new_revision = None
+        task.job_private_data_dir = None
+
+        task.post_run_hook(instance, 'failed')
+
+        assert not os.path.exists(marker_path)
+
+    @mock.patch('awx.main.tasks.jobs.RunProjectUpdate.release_lock')
+    @mock.patch('awx.main.tasks.jobs.BaseTask.post_run_hook')
+    def test_no_error_removing_marker_when_none_exists(self, mock_super_hook, mock_release, tmp_path):
+        project_path = str(tmp_path / 'project')
+        os.makedirs(project_path)
+
+        instance = mock.Mock()
+        instance.scm_type = 'insights'
+        instance.launch_type = 'sync'
+        instance.job_type = 'run'
+        instance.job_tags = 'update_insights'
+        instance.get_project_path.return_value = project_path
+        instance.get_cache_path.return_value = str(tmp_path / 'cache')
+        instance.project = mock.Mock()
+        instance.project.scm_type = 'insights'
+        instance.log_format = 'test'
+
+        task = jobs.RunProjectUpdate()
+        task.runner_callback = mock.Mock()
+        task.runner_callback.playbook_new_revision = None
+        task.job_private_data_dir = None
+
+        task.post_run_hook(instance, 'failed')
+
+
+@mock.patch('awx.main.tasks.jobs.RunProjectUpdate.make_local_copy')
+@mock.patch('awx.main.tasks.jobs.RunProjectUpdate.run')
+@mock.patch('awx.main.tasks.jobs.RunProjectUpdate.__init__', return_value=None)
+@mock.patch('awx.main.tasks.jobs.SourceControlMixin.spawn_project_sync')
+@mock.patch('awx.main.tasks.jobs.SourceControlMixin.get_sync_needs')
+def test_sync_and_copy_without_lock_calls_make_local_copy(get_sync_needs, spawn_sync, pu_init, pu_run, make_copy, mock_me):
+    """make_local_copy must be called in sync_and_copy_without_lock after a successful sync,
+    not deferred to post_run_hook where cache-management errors could silently prevent it."""
+    get_sync_needs.return_value = ['update_insights']
+
+    local_sync = mock.Mock()
+    local_sync.scm_revision = 'abc123'
+    local_sync.status = 'successful'
+    spawn_sync.return_value = local_sync
+
+    project = mock.Mock()
+    project.scm_type = 'insights'
+
+    task = jobs.RunJob()
+    task.instance = mock.Mock(spec=Job)
+    task.instance.pk = 1
+    task.update_model = mock.Mock(return_value=task.instance)
+
+    task.sync_and_copy_without_lock(project, '/fake/private_data_dir')
+
+    make_copy.assert_called_once_with(local_sync, '/fake/private_data_dir')
+
+
+@mock.patch('awx.main.tasks.jobs.RunProjectUpdate.make_local_copy')
+@mock.patch('awx.main.tasks.jobs.RunProjectUpdate.run')
+@mock.patch('awx.main.tasks.jobs.RunProjectUpdate.__init__', return_value=None)
+@mock.patch('awx.main.tasks.jobs.SourceControlMixin.spawn_project_sync')
+@mock.patch('awx.main.tasks.jobs.SourceControlMixin.get_sync_needs')
+def test_sync_and_copy_without_lock_skips_copy_on_non_successful_sync(get_sync_needs, spawn_sync, pu_init, pu_run, make_copy, mock_me):
+    """make_local_copy must not be called when the sync status is not successful,
+    e.g. when receptor returns early due to quota exhaustion."""
+    get_sync_needs.return_value = ['update_insights']
+
+    local_sync = mock.Mock()
+    local_sync.status = 'pending'
+    local_sync.name = 'Test Sync'
+    local_sync.id = 42
+    spawn_sync.return_value = local_sync
+
+    project = mock.Mock()
+    project.scm_type = 'insights'
+
+    task = jobs.RunJob()
+    task.instance = mock.Mock(spec=Job)
+    task.instance.pk = 1
+    task.update_model = mock.Mock(return_value=task.instance)
+
+    with pytest.raises(RuntimeError, match='Project sync failed with status: pending'):
+        task.sync_and_copy_without_lock(project, '/fake/private_data_dir')
+
+    make_copy.assert_not_called()
+
+
+class TestClearProjectCachePreservesReqcache:
+    def test_reqcache_entries_preserved(self, tmp_path):
+        cache_dir = tmp_path / 'cache'
+        cache_dir.mkdir()
+        (cache_dir / 'abc123').mkdir()
+        (cache_dir / 'reqcache_deadbeef').mkdir()
+        (cache_dir / 'reqcache_cafebabe').mkdir()
+        (cache_dir / 'old_revision').mkdir()
+        (cache_dir / 'stage').mkdir()
+
+        jobs.RunProjectUpdate.clear_project_cache(str(cache_dir), 'abc123')
+
+        remaining = set(os.listdir(cache_dir))
+        assert 'abc123' in remaining
+        assert 'reqcache_deadbeef' in remaining
+        assert 'reqcache_cafebabe' in remaining
+        assert 'stage' in remaining
+        assert 'old_revision' not in remaining
+
+    def test_no_reqcache_entries(self, tmp_path):
+        cache_dir = tmp_path / 'cache'
+        cache_dir.mkdir()
+        (cache_dir / 'keep_me').mkdir()
+        (cache_dir / 'delete_me').mkdir()
+
+        jobs.RunProjectUpdate.clear_project_cache(str(cache_dir), 'keep_me')
+
+        remaining = set(os.listdir(cache_dir))
+        assert 'keep_me' in remaining
+        assert 'delete_me' not in remaining
+
+    def test_evicts_oldest_reqcache_when_over_limit(self, tmp_path):
+        cache_dir = tmp_path / 'cache'
+        cache_dir.mkdir()
+        (cache_dir / 'current').mkdir()
+
+        for i in range(12):
+            entry = cache_dir / f'reqcache_hash{i:02d}'
+            entry.mkdir()
+            os.utime(str(entry), (1000 + i, 1000 + i))
+
+        jobs.RunProjectUpdate.clear_project_cache(str(cache_dir), 'current', max_reqcache=10)
+
+        remaining = set(os.listdir(cache_dir))
+        assert 'reqcache_hash00' not in remaining
+        assert 'reqcache_hash01' not in remaining
+        assert 'reqcache_hash02' in remaining
+        assert 'reqcache_hash11' in remaining
+        assert len([e for e in remaining if e.startswith('reqcache_')]) == 10
+
+    def test_eviction_protects_current_reqcache(self, tmp_path):
+        cache_dir = tmp_path / 'cache'
+        cache_dir.mkdir()
+        (cache_dir / 'current').mkdir()
+
+        stage_dir = cache_dir / 'stage'
+        stage_dir.mkdir()
+        (stage_dir / '.requirements_hash').write_text('hash00')
+
+        for i in range(12):
+            entry = cache_dir / f'reqcache_hash{i:02d}'
+            entry.mkdir()
+            os.utime(str(entry), (1000 + i, 1000 + i))
+
+        jobs.RunProjectUpdate.clear_project_cache(str(cache_dir), 'current', max_reqcache=10)
+
+        remaining = set(os.listdir(cache_dir))
+        # hash00 is the oldest but should be protected (current update's hash)
+        assert 'reqcache_hash00' in remaining
+        # hash01 is the next oldest and should be evicted
+        assert 'reqcache_hash01' not in remaining
+        # hash02+ should survive (only 1 non-protected entry evicted)
+        assert 'reqcache_hash02' in remaining
+        assert 'reqcache_hash11' in remaining
+
+
+class TestSyncRequirementsCache:
+    def test_saves_collections_to_reqcache(self, tmp_path):
+        base_path = tmp_path / 'cache'
+        base_path.mkdir()
+        cache_path = base_path / 'abc123'
+        cache_path.mkdir()
+
+        # Simulate a galaxy install that produced collections
+        collections_dir = cache_path / 'requirements_collections'
+        collections_dir.mkdir()
+        (collections_dir / 'ansible_collections').mkdir()
+        (collections_dir / 'ansible_collections' / 'test.txt').write_text('test')
+
+        # Write the hash marker
+        (cache_path / '.requirements_hash').write_text('deadbeef1234')
+
+        jobs.RunProjectUpdate._sync_requirements_cache(str(base_path), str(cache_path))
+
+        reqcache = base_path / 'reqcache_deadbeef1234' / 'requirements_collections'
+        assert reqcache.exists()
+        assert (reqcache / 'ansible_collections' / 'test.txt').read_text() == 'test'
+
+    def test_skips_when_no_hash_file(self, tmp_path):
+        base_path = tmp_path / 'cache'
+        base_path.mkdir()
+        cache_path = base_path / 'abc123'
+        cache_path.mkdir()
+
+        jobs.RunProjectUpdate._sync_requirements_cache(str(base_path), str(cache_path))
+
+        entries = os.listdir(base_path)
+        assert not any(e.startswith('reqcache_') for e in entries)
+
+    def test_no_partial_cache_on_copytree_failure(self, tmp_path):
+        base_path = tmp_path / 'cache'
+        base_path.mkdir()
+        cache_path = base_path / 'abc123'
+        cache_path.mkdir()
+
+        collections_dir = cache_path / 'requirements_collections'
+        collections_dir.mkdir()
+        (collections_dir / 'test.txt').write_text('test')
+        (cache_path / '.requirements_hash').write_text('deadbeef1234')
+
+        with mock.patch('shutil.copytree', side_effect=OSError('disk full')):
+            try:
+                jobs.RunProjectUpdate._sync_requirements_cache(str(base_path), str(cache_path))
+            except OSError:
+                pass
+
+        reqcache = base_path / 'reqcache_deadbeef1234'
+        assert not reqcache.exists()
+        tmp_dirs = [e for e in os.listdir(base_path) if e.startswith('.reqcache_')]
+        assert len(tmp_dirs) == 0
+
+    def test_creates_tarball_after_sync(self, tmp_path):
+        base_path = tmp_path / 'cache'
+        base_path.mkdir()
+        cache_path = base_path / 'abc123'
+        cache_path.mkdir()
+
+        collections_dir = cache_path / 'requirements_collections'
+        collections_dir.mkdir()
+        (collections_dir / 'ansible_collections').mkdir()
+        (collections_dir / 'ansible_collections' / 'test.txt').write_text('test')
+        (cache_path / '.requirements_hash').write_text('deadbeef1234')
+
+        jobs.RunProjectUpdate._sync_requirements_cache(str(base_path), str(cache_path))
+
+        tar_path = base_path / 'reqcache_deadbeef1234' / 'requirements_collections.tar'
+        assert tar_path.exists()
+        with tarfile.open(str(tar_path), 'r') as tar:
+            names = tar.getnames()
+            assert 'requirements_collections/ansible_collections/test.txt' in names
+
+    def test_skips_when_reqcache_already_exists(self, tmp_path):
+        base_path = tmp_path / 'cache'
+        base_path.mkdir()
+        cache_path = base_path / 'abc123'
+        cache_path.mkdir()
+
+        # Pre-existing reqcache
+        reqcache = base_path / 'reqcache_deadbeef1234' / 'requirements_collections'
+        reqcache.mkdir(parents=True)
+        (reqcache / 'existing.txt').write_text('original')
+
+        # New cache with same hash but different content
+        collections_dir = cache_path / 'requirements_collections'
+        collections_dir.mkdir()
+        (collections_dir / 'new.txt').write_text('new')
+        (cache_path / '.requirements_hash').write_text('deadbeef1234')
+
+        jobs.RunProjectUpdate._sync_requirements_cache(str(base_path), str(cache_path))
+
+        # Should not overwrite existing reqcache
+        assert (reqcache / 'existing.txt').read_text() == 'original'
+        assert not (reqcache / 'new.txt').exists()
+
+
+class TestMakeLocalCopyReqcacheFallback:
+    def test_falls_back_to_reqcache(self, tmp_path):
+        cache_base = tmp_path / 'cache'
+        cache_base.mkdir()
+
+        # Create cache_id directory with hash pointer but no collections
+        cache_id_dir = cache_base / 'abc123'
+        cache_id_dir.mkdir()
+        (cache_id_dir / '.requirements_hash').write_text('deadbeef1234')
+
+        # Create reqcache with collections
+        reqcache_collections = cache_base / 'reqcache_deadbeef1234' / 'requirements_collections'
+        reqcache_collections.mkdir(parents=True)
+        (reqcache_collections / 'community').mkdir()
+        (reqcache_collections / 'community' / 'general.txt').write_text('collection content')
+
+        # Create project path
+        project_path = tmp_path / 'project'
+        project_path.mkdir()
+        (project_path / 'playbook.yml').write_text('- hosts: all')
+
+        # Create job private data dir
+        job_dir = tmp_path / 'job'
+        job_dir.mkdir()
+
+        project = mock.Mock()
+        project.get_project_path.return_value = str(project_path)
+        project.get_cache_path.return_value = str(cache_base)
+        project.cache_id = 'abc123'
+        project.pk = 1
+
+        with mock.patch('awx.main.tasks.jobs.settings') as mock_settings:
+            mock_settings.AWX_COLLECTIONS_ENABLED = True
+            mock_settings.AWX_ROLES_ENABLED = False
+            jobs.RunProjectUpdate.make_local_copy(project, str(job_dir))
+
+        # Collections should be copied from reqcache
+        dest = job_dir / 'requirements_collections' / 'community' / 'general.txt'
+        assert dest.exists()
+        assert dest.read_text() == 'collection content'
+
+    def test_uses_tarball_from_reqcache(self, tmp_path):
+        cache_base = tmp_path / 'cache'
+        cache_base.mkdir()
+
+        cache_id_dir = cache_base / 'abc123'
+        cache_id_dir.mkdir()
+        (cache_id_dir / '.requirements_hash').write_text('deadbeef1234')
+
+        # Create reqcache with collections directory AND tarball
+        reqcache = cache_base / 'reqcache_deadbeef1234'
+        reqcache.mkdir()
+        reqcache_collections = reqcache / 'requirements_collections'
+        reqcache_collections.mkdir()
+        (reqcache_collections / 'community').mkdir()
+        (reqcache_collections / 'community' / 'general.txt').write_text('collection content')
+
+        tar_path = reqcache / 'requirements_collections.tar'
+        with tarfile.open(str(tar_path), 'w') as tar:
+            tar.add(str(reqcache_collections), arcname='requirements_collections')
+
+        project_path = tmp_path / 'project'
+        project_path.mkdir()
+        (project_path / 'playbook.yml').write_text('- hosts: all')
+
+        job_dir = tmp_path / 'job'
+        job_dir.mkdir()
+
+        project = mock.Mock()
+        project.get_project_path.return_value = str(project_path)
+        project.get_cache_path.return_value = str(cache_base)
+        project.cache_id = 'abc123'
+        project.pk = 1
+
+        with mock.patch('awx.main.tasks.jobs.settings') as mock_settings:
+            mock_settings.AWX_COLLECTIONS_ENABLED = True
+            mock_settings.AWX_ROLES_ENABLED = False
+            jobs.RunProjectUpdate.make_local_copy(project, str(job_dir))
+
+        dest = job_dir / 'requirements_collections' / 'community' / 'general.txt'
+        assert dest.exists()
+        assert dest.read_text() == 'collection content'
+
+    def test_direct_cache_ignores_reqcache_tarball(self, tmp_path):
+        """Direct cache hit must use copytree, not a reqcache tarball that could have stale content."""
+        cache_base = tmp_path / 'cache'
+        cache_base.mkdir()
+
+        cache_id_dir = cache_base / 'abc123'
+        cache_id_dir.mkdir()
+        direct_collections = cache_id_dir / 'requirements_collections'
+        direct_collections.mkdir()
+        (direct_collections / 'direct.txt').write_text('direct content')
+        (cache_id_dir / '.requirements_hash').write_text('deadbeef1234')
+
+        # Reqcache tarball with DIFFERENT content — must not be used
+        reqcache = cache_base / 'reqcache_deadbeef1234'
+        reqcache.mkdir()
+        stale_dir = tmp_path / '_stale'
+        stale_dir.mkdir()
+        stale_collections = stale_dir / 'requirements_collections'
+        stale_collections.mkdir()
+        (stale_collections / 'direct.txt').write_text('stale tarball content')
+        tar_path = reqcache / 'requirements_collections.tar'
+        with tarfile.open(str(tar_path), 'w') as tar:
+            tar.add(str(stale_collections), arcname='requirements_collections')
+
+        project_path = tmp_path / 'project'
+        project_path.mkdir()
+        (project_path / 'playbook.yml').write_text('- hosts: all')
+
+        job_dir = tmp_path / 'job'
+        job_dir.mkdir()
+
+        project = mock.Mock()
+        project.get_project_path.return_value = str(project_path)
+        project.get_cache_path.return_value = str(cache_base)
+        project.cache_id = 'abc123'
+        project.pk = 1
+
+        with mock.patch('awx.main.tasks.jobs.settings') as mock_settings:
+            mock_settings.AWX_COLLECTIONS_ENABLED = True
+            mock_settings.AWX_ROLES_ENABLED = False
+            jobs.RunProjectUpdate.make_local_copy(project, str(job_dir))
+
+        dest = job_dir / 'requirements_collections' / 'direct.txt'
+        assert dest.exists()
+        assert dest.read_text() == 'direct content'
+
+    def test_tarball_partial_extract_falls_back_to_copytree(self, tmp_path):
+        """If tarball extraction partially writes then fails, copytree fallback must still work."""
+        cache_base = tmp_path / 'cache'
+        cache_base.mkdir()
+
+        cache_id_dir = cache_base / 'abc123'
+        cache_id_dir.mkdir()
+        (cache_id_dir / '.requirements_hash').write_text('deadbeef1234')
+
+        reqcache = cache_base / 'reqcache_deadbeef1234'
+        reqcache.mkdir()
+        reqcache_collections = reqcache / 'requirements_collections'
+        reqcache_collections.mkdir()
+        (reqcache_collections / 'community').mkdir()
+        (reqcache_collections / 'community' / 'general.txt').write_text('collection content')
+
+        # Create a valid tarball that we'll make fail during extraction
+        tar_path = reqcache / 'requirements_collections.tar'
+        with tarfile.open(str(tar_path), 'w') as tar:
+            tar.add(str(reqcache_collections), arcname='requirements_collections')
+
+        project_path = tmp_path / 'project'
+        project_path.mkdir()
+        (project_path / 'playbook.yml').write_text('- hosts: all')
+
+        job_dir = tmp_path / 'job'
+        job_dir.mkdir()
+
+        # Simulate partial extraction: create dest dir to mimic what a failed extractall leaves behind
+        partial_dest = job_dir / 'requirements_collections'
+        partial_dest.mkdir()
+
+        project = mock.Mock()
+        project.get_project_path.return_value = str(project_path)
+        project.get_cache_path.return_value = str(cache_base)
+        project.cache_id = 'abc123'
+        project.pk = 1
+
+        original_open = tarfile.open
+
+        def failing_tarfile_open(*args, **kwargs):
+            tar = original_open(*args, **kwargs)
+
+            def raise_after_partial(*a, **kw):
+                raise OSError("Simulated extraction failure")
+
+            tar.extractall = raise_after_partial
+            return tar
+
+        with mock.patch('awx.main.tasks.jobs.settings') as mock_settings:
+            mock_settings.AWX_COLLECTIONS_ENABLED = True
+            mock_settings.AWX_ROLES_ENABLED = False
+            with mock.patch('awx.main.tasks.jobs.tarfile.open', side_effect=failing_tarfile_open):
+                jobs.RunProjectUpdate.make_local_copy(project, str(job_dir))
+
+        dest = job_dir / 'requirements_collections' / 'community' / 'general.txt'
+        assert dest.exists()
+        assert dest.read_text() == 'collection content'
+
+    def test_falls_back_to_copytree_when_no_tarball(self, tmp_path):
+        cache_base = tmp_path / 'cache'
+        cache_base.mkdir()
+
+        cache_id_dir = cache_base / 'abc123'
+        cache_id_dir.mkdir()
+        (cache_id_dir / '.requirements_hash').write_text('deadbeef1234')
+
+        # Reqcache with directory but NO tarball
+        reqcache_collections = cache_base / 'reqcache_deadbeef1234' / 'requirements_collections'
+        reqcache_collections.mkdir(parents=True)
+        (reqcache_collections / 'community').mkdir()
+        (reqcache_collections / 'community' / 'general.txt').write_text('collection content')
+
+        project_path = tmp_path / 'project'
+        project_path.mkdir()
+        (project_path / 'playbook.yml').write_text('- hosts: all')
+
+        job_dir = tmp_path / 'job'
+        job_dir.mkdir()
+
+        project = mock.Mock()
+        project.get_project_path.return_value = str(project_path)
+        project.get_cache_path.return_value = str(cache_base)
+        project.cache_id = 'abc123'
+        project.pk = 1
+
+        with mock.patch('awx.main.tasks.jobs.settings') as mock_settings:
+            mock_settings.AWX_COLLECTIONS_ENABLED = True
+            mock_settings.AWX_ROLES_ENABLED = False
+            jobs.RunProjectUpdate.make_local_copy(project, str(job_dir))
+
+        # Should still work via copytree fallback
+        dest = job_dir / 'requirements_collections' / 'community' / 'general.txt'
+        assert dest.exists()
+        assert dest.read_text() == 'collection content'
+
+    def test_uses_direct_cache_when_available(self, tmp_path):
+        cache_base = tmp_path / 'cache'
+        cache_base.mkdir()
+
+        # Create cache_id directory with collections directly present
+        cache_id_dir = cache_base / 'abc123'
+        cache_id_dir.mkdir()
+        direct_collections = cache_id_dir / 'requirements_collections'
+        direct_collections.mkdir()
+        (direct_collections / 'direct.txt').write_text('direct content')
+
+        # Create project path
+        project_path = tmp_path / 'project'
+        project_path.mkdir()
+        (project_path / 'playbook.yml').write_text('- hosts: all')
+
+        job_dir = tmp_path / 'job'
+        job_dir.mkdir()
+
+        project = mock.Mock()
+        project.get_project_path.return_value = str(project_path)
+        project.get_cache_path.return_value = str(cache_base)
+        project.cache_id = 'abc123'
+        project.pk = 1
+
+        with mock.patch('awx.main.tasks.jobs.settings') as mock_settings:
+            mock_settings.AWX_COLLECTIONS_ENABLED = True
+            mock_settings.AWX_ROLES_ENABLED = False
+            jobs.RunProjectUpdate.make_local_copy(project, str(job_dir))
+
+        # Should use direct cache, not reqcache
+        dest = job_dir / 'requirements_collections' / 'direct.txt'
+        assert dest.exists()
+        assert dest.read_text() == 'direct content'
+
+
 @pytest.mark.parametrize('injector_cls', [cls for cls in ManagedCredentialType.registry.values() if cls.injectors])
 def test_managed_injector_redaction(injector_cls):
     """See awx.main.models.inventory.PluginFileInjector._get_shared_env
@@ -1937,3 +3009,55 @@ def test_administrative_workunit_reaper(work_unit_data, expected_function_call):
         simple_command.assert_called()
     else:
         simple_command.assert_not_called()
+
+
+def test_administrative_workunit_reaper_continues_past_a_forgotten_unit():
+    """Same wedge as `awx_receptor_workunit_reaper`: receptor lists a cleanup unit whose remote
+    has forgotten it, `work release` raises, and `work_list.items()` iterates in insertion order,
+    so the units behind the first failure are never reaped on any later pass either."""
+    work_list = {
+        'forgotten': {'ExtraData': {'RemoteWorkType': 'ansible-runner', 'RemoteParams': {'params': '--worker-info'}}, 'StateName': 'Succeeded'},
+        'healthy': {'ExtraData': {'RemoteWorkType': 'ansible-runner', 'RemoteParams': {'params': '--worker-info'}}, 'StateName': 'Succeeded'},
+    }
+    calls = []
+
+    def simple_command(command):
+        calls.append(command)
+        if command == 'work release forgotten':
+            raise RuntimeError('error releasing remote unit:  unknown work unit forgotten')
+
+    with mock.patch('awx.main.tasks.receptor.get_receptor_ctl') as mock_get_receptor_ctl:
+        mock_get_receptor_ctl.return_value = mock.MagicMock(simple_command=mock.MagicMock(side_effect=simple_command))
+        receptor.administrative_workunit_reaper(work_list=work_list)
+
+    assert 'work release healthy' in calls
+
+
+def test_administrative_workunit_reaper_resets_the_connection_after_a_failure():
+    """Guarding the release is not enough: an `ERROR:` reply leaves receptorctl's socket one line
+    behind, so the next release reads the previous reply and fails on garbage. Measured on the
+    cluster as `Expecting value: line 1 column 1 (char 0)` for every unit after the first failure.
+    """
+    work_list = {
+        'forgotten': {'ExtraData': {'RemoteWorkType': 'ansible-runner', 'RemoteParams': {'params': '--worker-info'}}, 'StateName': 'Succeeded'},
+        'healthy': {'ExtraData': {'RemoteWorkType': 'ansible-runner', 'RemoteParams': {'params': '--worker-info'}}, 'StateName': 'Succeeded'},
+    }
+    released = []
+    state = {'desynced': False}
+
+    def simple_command(command):
+        unit_id = command.rsplit(' ', 1)[1]
+        if state['desynced']:
+            raise ValueError('Expecting value: line 1 column 1 (char 0)')
+        if unit_id == 'forgotten':
+            state['desynced'] = True
+            raise RuntimeError('error releasing remote unit:  unknown work unit forgotten')
+        released.append(unit_id)
+
+    ctl = mock.MagicMock(simple_command=mock.MagicMock(side_effect=simple_command))
+    ctl.close.side_effect = lambda: state.update(desynced=False)
+
+    with mock.patch('awx.main.tasks.receptor.get_receptor_ctl', return_value=ctl):
+        receptor.administrative_workunit_reaper(work_list=work_list)
+
+    assert released == ['healthy']

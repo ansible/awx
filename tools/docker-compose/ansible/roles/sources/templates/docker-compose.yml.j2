@@ -8,6 +8,7 @@ services:
     container_name: tools_init_awx
     command: /awx_devel/tools/docker-compose/editable_dependencies/install.sh
     user: root
+    privileged: true
     working_dir: "/"
     environment:
       RUN_MIGRATIONS: 1
@@ -34,6 +35,10 @@ services:
       SDB_HOST: 0.0.0.0
       SDB_PORT: {{ awx_sdb_port_start }}
       AWX_GROUP_QUEUES: tower
+{% if mssql_enabled|bool %}
+      DATABASE_HOST: mssql
+      DATABASE_PORT: '1433'
+{% endif %}
       MAIN_NODE_TYPE: "${MAIN_NODE_TYPE:-hybrid}"
       RECEPTORCTL_SOCKET: {{ receptor_socket_file }}
       CONTROL_PLANE_NODE_COUNT: {{ control_plane_node_count|int }}
@@ -80,8 +85,13 @@ services:
       - "redis_socket_{{ container_postfix }}:/var/run/redis/:rw"
     privileged: true
     depends_on:
+{% if mssql_enabled|bool %}
+      mssql_init:
+        condition: service_completed_successfully
+{% else %}
       postgres:
         condition: service_started
+{% endif %}
       redis_{{ container_postfix }}:
         condition: service_started
 {% if editable_dependencies | length > 0 %}
@@ -175,6 +185,44 @@ services:
     depends_on:
       - prometheus
 {% endif %}
+{% if mssql_enabled|bool %}
+  mssql:
+    image: "{{ mssql_image }}"
+    container_name: tools_mssql_1
+    environment:
+      ACCEPT_EULA: Y
+      MSSQL_SA_PASSWORD: {{ mssql_sa_password | replace('$', '$$') | to_json }}
+      MSSQL_COLLATION: "{{ mssql_collation }}"
+    volumes:
+      - "mssql_data:/var/opt/mssql"
+    networks:
+      - awx
+    ports:
+      - "{{ mssql_port }}:1433"
+    # The port opens before SQL Server accepts logins; gate on a real query.
+    healthcheck:
+      test: ["CMD-SHELL", "SQLCMDPASSWORD=\"$$MSSQL_SA_PASSWORD\" /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -b -Q 'SELECT 1' -o /dev/null"]
+      interval: 5s
+      timeout: 5s
+      start_period: 20s
+      retries: 30
+  # One-shot: the SQL Server image only creates system databases, so create
+  # the AWX database (idempotently) before any awx container starts. Plays the
+  # role POSTGRESQL_DATABASE plays for the postgres service.
+  mssql_init:
+    image: "{{ mssql_image }}"
+    container_name: tools_mssql_init_1
+    depends_on:
+      mssql:
+        condition: service_healthy
+    environment:
+      SQLCMDPASSWORD: {{ mssql_sa_password | replace('$', '$$') | to_json }}
+    entrypoint: ["/opt/mssql-tools18/bin/sqlcmd", "-C", "-S", "mssql", "-U", "sa", "-b",
+                 "-Q", "IF DB_ID('{{ mssql_database }}') IS NULL CREATE DATABASE [{{ mssql_database }}]"]
+    networks:
+      - awx
+    restart: "no"
+{% else %}
   postgres:
     image: quay.io/sclorg/postgresql-15-c9s
     container_name: tools_postgres_1
@@ -201,6 +249,7 @@ services:
       - awx
     ports:
        - "${AWX_PG_PORT:-5441}:5432"
+{% endif %}
 {% if enable_pgbouncer|bool %}
   pgbouncer:
     image: mirror.gcr.io/bitnami/pgbouncer:1.24.0
@@ -311,6 +360,9 @@ services:
 {% endif %}
 
 volumes:
+{% if mssql_enabled|bool %}
+  mssql_data:
+{% endif %}
 {% if editable_dependencies | length > 0 %}
   var_lib_awx:
     name: tools_var_lib_awx

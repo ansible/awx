@@ -1,6 +1,6 @@
 from django.db import migrations, models, connection
 
-from ._sqlite_helper import dbawaremigrations
+from ._vendor_aware import dbawaremigrations
 
 
 def migrate_event_data(apps, schema_editor):
@@ -64,10 +64,15 @@ def migrate_event_data_sqlite(apps, schema_editor):
 
 
 class FakeAddField(migrations.AddField):
-    def database_forwards(self, *args):
-        # this is intentionally left blank, because we're
-        # going to accomplish the migration with some custom raw SQL
-        pass
+    def database_forwards(self, app_label, schema_editor, from_state, to_state):
+        # On PostgreSQL this is intentionally left blank, because the raw SQL
+        # above creates the partitioned parent table with the column included.
+        # Every other vendor (sqlite, SQL Server) runs neither that SQL nor the
+        # sqlite branch, so the column must be added the normal way or nothing
+        # after this migration can reference it.
+        if schema_editor.connection.vendor.startswith('postgres'):
+            return
+        super().database_forwards(app_label, schema_editor, from_state, to_state)
 
 
 class Migration(migrations.Migration):

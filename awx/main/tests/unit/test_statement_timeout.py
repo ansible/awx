@@ -77,3 +77,13 @@ class TestMergeStatementTimeout:
         with mock.patch.dict('sys.modules', {'uwsgi': None}):
             result = merge_statement_timeout(settings)
         assert result == {"DATABASES__default__OPTIONS__options": "-c lock_timeout=5000 -c statement_timeout=60000"}
+
+
+class TestMergeStatementTimeoutMssql:
+    def test_mssql_engine_returns_empty(self):
+        """The PG conninfo string (-c statement_timeout=) must never reach
+        mssql-django's OPTIONS; the merge is a no-op for the microsoft vendor."""
+        settings = _make_settings(engine="ansible_base.backends.mssql", timeout=60000)
+        with mock.patch.dict('sys.modules', {'uwsgi': _fake_uwsgi(115)}):
+            result = merge_statement_timeout(settings)
+        assert result == {}

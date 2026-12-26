@@ -24,7 +24,7 @@ def migrate_galaxy_settings(apps, schema_editor):
     Credential = apps.get_model('main', 'Credential')
     Setting = apps.get_model('conf', 'Setting')
 
-    galaxy_type = CredentialType.objects.get(kind='galaxy')
+    galaxy_type = CredentialType.objects.get(namespace='galaxy_api_token')
     private_galaxy_url = Setting.objects.filter(key='PRIMARY_GALAXY_URL').first()
 
     # by default, prior versions of AWX automatically pulled content

@@ -52,7 +52,7 @@ from ansible_base.rbac import permission_registry
 
 # AWX
 from awx.api.validation_patterns import inject_patterns_into_field_list
-from awx.main.access import get_user_capabilities
+from awx.main.access import check_user_access, get_user_capabilities
 from awx.main.constants import ACTIVE_STATES, org_role_to_permission
 from awx.main.models import (
     ActivityStream,
@@ -130,6 +130,8 @@ from awx.main.tasks.system import update_inventory_computed_fields
 from awx.main.validators import vars_validate_or_raise
 
 from awx.api.versioning import reverse
+from ansible_base.lib.utils.views.deprecation import DeprecationSerializerMixin
+from drf_spectacular.utils import extend_schema_serializer
 from awx.api.fields import BooleanNullField, CharNullField, ChoiceNullField, VerbatimField, DeprecatedCredentialField
 
 # AWX Utils
@@ -251,6 +253,70 @@ class PlainSerializerCleanTextMixin(CleanTextMixin):
             elif isinstance(field, self._NESTED_TEXT_CONTAINER_FIELDS):
                 json_fields.append(name)
         return text_fields, json_fields
+
+
+class _SubscriptionCredentialsFakeOpts:
+    """Minimal stand-in for Django model._meta (AAP-93690).
+
+    CleanTextMixin audit logs need app_label/object_name. OPTIONS metadata
+    (awx.api.metadata.get_field_info) walks Meta.model._meta.fields when
+    Meta.model is present -- an empty tuple keeps that path safe.
+    """
+
+    app_label = 'main'
+    object_name = 'SubscriptionCredentials'
+    verbose_name = 'subscription credentials'
+    fields = ()
+
+    @property
+    def concrete_model(self):
+        """Return the fake model class so CleanTextMixin can resolve the concrete model."""
+        return _SubscriptionCredentialsFakeModel
+
+
+class _SubscriptionCredentialsFakeModel:
+    """Stand-in for Meta.model on SubscriptionCredentialsSerializer (AAP-93690).
+
+    Never introspected for real fields -- PlainSerializerCleanTextMixin discovers
+    CharField entries from self.fields instead.
+    """
+
+    _meta = _SubscriptionCredentialsFakeOpts()
+
+
+class SubscriptionCredentialsSerializer(PlainSerializerCleanTextMixin, serializers.Serializer):
+    """Validate subscription credential fields via CleanTextMixin (AAP-93690).
+
+    Uses PlainSerializerCleanTextMixin because there is no Django model behind
+    the /api/v2/config/subscriptions/ endpoint. All four credential fields are
+    optional (allow_blank + allow_null + default='') because only one credential
+    pair is required per request and callers may send explicit JSON ``null`` for
+    unused fields; mutual-exclusion and required-pair validation lives in the
+    view's post() handler to preserve its existing error messages/status codes.
+
+    CleanText enforcement:
+      - subscriptions_client_id, subscriptions_username: Tier 2 (free-text)
+      - subscriptions_client_secret, subscriptions_password: excluded (secrets)
+    """
+
+    subscriptions_client_id = serializers.CharField(required=False, allow_blank=True, allow_null=True, default='', trim_whitespace=False)
+    subscriptions_client_secret = serializers.CharField(required=False, allow_blank=True, allow_null=True, default='', trim_whitespace=False)
+    subscriptions_username = serializers.CharField(required=False, allow_blank=True, allow_null=True, default='', trim_whitespace=False)
+    subscriptions_password = serializers.CharField(required=False, allow_blank=True, allow_null=True, default='', trim_whitespace=False)
+
+    # Secrets must not be validated by CleanText -- they may contain arbitrary
+    # characters and are never rendered in the UI.
+    excluded_fields = frozenset({'subscriptions_client_secret', 'subscriptions_password'})
+
+    # AC3: client_id and username must use Tier 2 (free-text), not Tier 1
+    # (resource-name). DEFAULT_NAME_FIELDS includes 'username', which would
+    # promote *any* field named exactly 'username' to Tier 1 -- our fields are
+    # 'subscriptions_username' (no match), but an empty set makes the intent
+    # explicit and future-proof.
+    name_fields = frozenset()
+
+    class Meta:
+        model = _SubscriptionCredentialsFakeModel
 
 
 class _CopySerializerFakeModel:
@@ -1481,6 +1547,7 @@ class ProjectSerializer(CleanTextMixin, UnifiedJobTemplateSerializer, ProjectOpt
             '-execution_environment',
             'organization',
             'scm_update_on_launch',
+            'galaxy_update_on_launch',
             'scm_update_cache_timeout',
             'allow_override',
             'custom_virtualenv',
@@ -2528,7 +2595,8 @@ class InventorySourceOptionsSerializer(BaseSerializer):
         return summary_fields
 
 
-class InventorySourceSerializer(CleanTextMixin, UnifiedJobTemplateSerializer, InventorySourceOptionsSerializer):
+@extend_schema_serializer(deprecate_fields=["credential"])
+class InventorySourceSerializer(DeprecationSerializerMixin, CleanTextMixin, UnifiedJobTemplateSerializer, InventorySourceOptionsSerializer):
     status = serializers.ChoiceField(choices=InventorySource.INVENTORY_SOURCE_STATUS_CHOICES, read_only=True)
     last_update_failed = serializers.BooleanField(read_only=True)
     last_updated = serializers.DateTimeField(read_only=True)
@@ -2537,6 +2605,10 @@ class InventorySourceSerializer(CleanTextMixin, UnifiedJobTemplateSerializer, In
 
     # source_vars is raw YAML/JSON that legitimately contains Jinja2 syntax.
     excluded_fields = frozenset({'source_vars'})
+
+    deprecated_fields = {
+        'credential': 'The credential field has been deprecated. Use credentials instead.',
+    }
 
     class Meta:
         model = InventorySource
@@ -2702,8 +2774,13 @@ class InventorySourceUpdateSerializer(InventorySourceSerializer):
         return super(InventorySourceUpdateSerializer, self).validate(attrs)
 
 
-class InventoryUpdateSerializer(UnifiedJobSerializer, InventorySourceOptionsSerializer):
+@extend_schema_serializer(deprecate_fields=["credential"])
+class InventoryUpdateSerializer(DeprecationSerializerMixin, UnifiedJobSerializer, InventorySourceOptionsSerializer):
     custom_virtualenv = serializers.ReadOnlyField()
+
+    deprecated_fields = {
+        'credential': 'The credential field has been deprecated. Use credentials instead.',
+    }
 
     class Meta:
         model = InventoryUpdate
@@ -2979,109 +3056,72 @@ class ResourceAccessListElementSerializer(UserSerializer):
             return ret
 
         gfk_kwargs = dict(content_type_id=content_type.id, object_id=obj.id)
-        direct_permissive_role_ids = Role.objects.filter(**gfk_kwargs).values_list('id', flat=True)
 
-        if settings.ANSIBLE_BASE_ROLE_SYSTEM_ACTIVATED:
-            ret['summary_fields']['direct_access'] = []
-            ret['summary_fields']['indirect_access'] = []
+        ret['summary_fields']['direct_access'] = []
+        ret['summary_fields']['indirect_access'] = []
 
-            new_roles_seen = set()
-            all_team_roles = set()
-            all_permissive_role_ids = set()
-            for evaluation in RoleEvaluation.objects.filter(role__in=user.has_roles.all(), **gfk_kwargs).prefetch_related('role'):
-                new_role = evaluation.role
-                if new_role.id in new_roles_seen:
-                    continue
-                new_roles_seen.add(new_role.id)
-                old_role = get_role_from_object_role(new_role)
-                if old_role is None:
-                    continue
-                all_permissive_role_ids.add(old_role.id)
+        new_roles_seen = set()
+        all_team_roles = set()
+        all_permissive_role_ids = set()
+        for evaluation in RoleEvaluation.objects.filter(role__in=user.has_roles.all(), **gfk_kwargs).prefetch_related('role'):
+            new_role = evaluation.role
+            if new_role.id in new_roles_seen:
+                continue
+            new_roles_seen.add(new_role.id)
+            old_role = get_role_from_object_role(new_role)
+            if old_role is None:
+                continue
+            all_permissive_role_ids.add(old_role.id)
 
-                if int(new_role.object_id) == obj.id and new_role.content_type_id == content_type.id:
-                    ret['summary_fields']['direct_access'].append(format_role_perm(old_role))
-                elif new_role.content_type_id == team_content_type.id:
-                    all_team_roles.add(old_role)
-                else:
-                    ret['summary_fields']['indirect_access'].append(format_role_perm(old_role))
+            if int(new_role.object_id) == obj.id and new_role.content_type_id == content_type.id:
+                ret['summary_fields']['direct_access'].append(format_role_perm(old_role))
+            elif new_role.content_type_id == team_content_type.id:
+                all_team_roles.add(old_role)
+            else:
+                ret['summary_fields']['indirect_access'].append(format_role_perm(old_role))
 
-            # Lazy role creation gives us a big problem, where some intermediate roles are not easy to find
-            # like when a team has indirect permission, so here we get all roles the users teams have
-            # these contribute to all potential permission-granting roles of the object
-            user_teams_qs = permission_registry.team_model.objects.filter(member_roles__in=ObjectRole.objects.filter(users=user))
-            team_obj_roles = ObjectRole.objects.filter(teams__in=user_teams_qs)
-            for evaluation in RoleEvaluation.objects.filter(role__in=team_obj_roles, **gfk_kwargs).prefetch_related('role'):
-                new_role = evaluation.role
-                if new_role.id in new_roles_seen:
-                    continue
-                new_roles_seen.add(new_role.id)
-                old_role = get_role_from_object_role(new_role)
-                if old_role is None:
-                    continue
-                all_permissive_role_ids.add(old_role.id)
+        # Lazy role creation gives us a big problem, where some intermediate roles are not easy to find
+        # like when a team has indirect permission, so here we get all roles the users teams have
+        # these contribute to all potential permission-granting roles of the object
+        user_teams_qs = permission_registry.team_model.objects.filter(member_roles__in=ObjectRole.objects.filter(users=user))
+        team_obj_roles = ObjectRole.objects.filter(teams__in=user_teams_qs)
+        for evaluation in RoleEvaluation.objects.filter(role__in=team_obj_roles, **gfk_kwargs).prefetch_related('role'):
+            new_role = evaluation.role
+            if new_role.id in new_roles_seen:
+                continue
+            new_roles_seen.add(new_role.id)
+            old_role = get_role_from_object_role(new_role)
+            if old_role is None:
+                continue
+            all_permissive_role_ids.add(old_role.id)
 
-            # In DAB RBAC, superuser is strictly a user flag, and global roles are not in the RoleEvaluation table
-            if user.is_superuser:
-                ret['summary_fields'].setdefault('indirect_access', [])
-                all_role_names = [field.name for field in obj._meta.get_fields() if isinstance(field, ImplicitRoleField)]
-                ret['summary_fields']['indirect_access'].append(
-                    {
-                        "role": {
-                            "id": None,
-                            "name": _("System Administrator"),
-                            "description": _("Can manage all aspects of the system"),
-                            "user_capabilities": {"unattach": False},
-                        },
-                        "descendant_roles": all_role_names,
-                    }
-                )
-            elif user.is_system_auditor:
-                ret['summary_fields'].setdefault('indirect_access', [])
-                ret['summary_fields']['indirect_access'].append(
-                    {
-                        "role": {
-                            "id": None,
-                            "name": _("Platform Auditor"),
-                            "description": _("Can view all aspects of the system"),
-                            "user_capabilities": {"unattach": False},
-                        },
-                        "descendant_roles": ["read_role"],
-                    }
-                )
+        if user.is_superuser:
+            all_role_names = [field.name for field in obj._meta.get_fields() if isinstance(field, ImplicitRoleField)]
+            ret['summary_fields']['indirect_access'].append(
+                {
+                    "role": {
+                        "id": None,
+                        "name": _("System Administrator"),
+                        "description": _("Can manage all aspects of the system"),
+                        "user_capabilities": {"unattach": False},
+                    },
+                    "descendant_roles": all_role_names,
+                }
+            )
+        elif user.is_system_auditor:
+            ret['summary_fields']['indirect_access'].append(
+                {
+                    "role": {
+                        "id": None,
+                        "name": _("Platform Auditor"),
+                        "description": _("Can view all aspects of the system"),
+                        "user_capabilities": {"unattach": False},
+                    },
+                    "descendant_roles": ["read_role"],
+                }
+            )
 
-            ret['summary_fields']['direct_access'].extend([y for x in (format_team_role_perm(r, all_permissive_role_ids) for r in all_team_roles) for y in x])
-
-            return ret
-
-        all_permissive_role_ids = Role.objects.filter(content_type=content_type, object_id=obj.id).values_list('ancestors__id', flat=True)
-
-        direct_access_roles = user.roles.filter(id__in=direct_permissive_role_ids).all()
-
-        direct_team_roles = Role.objects.filter(content_type=team_content_type, members=user, children__in=direct_permissive_role_ids)
-        if content_type == team_content_type:
-            # When looking at the access list for a team, exclude the entries
-            # for that team. This exists primarily so we don't list the read role
-            # as a direct role when a user is a member or admin of a team
-            direct_team_roles = direct_team_roles.exclude(children__content_type=team_content_type, children__object_id=obj.id)
-
-        indirect_team_roles = Role.objects.filter(content_type=team_content_type, members=user, children__in=all_permissive_role_ids).exclude(
-            id__in=direct_team_roles
-        )
-
-        indirect_access_roles = (
-            user.roles.filter(id__in=all_permissive_role_ids)
-            .exclude(id__in=direct_permissive_role_ids)
-            .exclude(id__in=direct_team_roles)
-            .exclude(id__in=indirect_team_roles)
-        )
-
-        ret['summary_fields']['direct_access'] = (
-            [format_role_perm(r) for r in direct_access_roles.distinct()]
-            + [y for x in (format_team_role_perm(r, direct_permissive_role_ids) for r in direct_team_roles.distinct()) for y in x]
-            + [y for x in (format_team_role_perm(r, all_permissive_role_ids) for r in indirect_team_roles.distinct()) for y in x]
-        )
-
-        ret['summary_fields']['indirect_access'] = [format_role_perm(r) for r in indirect_access_roles.distinct()]
+        ret['summary_fields']['direct_access'].extend([y for x in (format_team_role_perm(r, all_permissive_role_ids) for r in all_team_roles) for y in x])
 
         return ret
 
@@ -3324,6 +3364,26 @@ class CredentialSerializerCreate(CredentialSerializer):
         model = Credential
         fields = ('*', 'user', 'team')
 
+    def _request_user(self):
+        request = self.context.get('request')
+        return getattr(request, 'user', None)
+
+    def validate_user(self, user):
+        # Granting the owner role to a user needs to be that user or an admin of theirs
+        if user:
+            request_user = self._request_user()
+            if request_user != user and not (request_user and check_user_access(request_user, User, 'admin', user, None, check_setting=False)):
+                raise PermissionDenied()
+        return user
+
+    def validate_team(self, team):
+        # Granting the owner role to a team needs change access to that team
+        if team:
+            request_user = self._request_user()
+            if not (request_user and check_user_access(request_user, Team, 'change', team, None)):
+                raise PermissionDenied()
+        return team
+
     def validate(self, attrs):
         owner_fields = set()
         for field in ('user', 'team', 'organization'):
@@ -3369,7 +3429,12 @@ class CredentialInputSourceSerializer(CleanTextMixin, BaseSerializer):
     class Meta:
         model = CredentialInputSource
         fields = ('*', 'input_field_name', 'metadata', 'target_credential', 'source_credential', '-name')
-        extra_kwargs = {'input_field_name': {'required': True}, 'target_credential': {'required': True}, 'source_credential': {'required': True}}
+        extra_kwargs = {
+            'input_field_name': {'required': True},
+            # DRF infers a None default for the nullable field in the unique constraint.
+            'target_credential': {'required': True, 'default': serializers.empty},
+            'source_credential': {'required': True},
+        }
 
     def get_related(self, obj):
         res = super(CredentialInputSourceSerializer, self).get_related(obj)
