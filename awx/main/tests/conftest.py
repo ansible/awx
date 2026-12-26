@@ -34,6 +34,35 @@ def pytest_unconfigure(config):
     del sys._called_from_test
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _mssql_read_committed_snapshot(request, django_db_blocker):
+    """Enable READ_COMMITTED_SNAPSHOT on the SQL Server test database.
+
+    Gives SQL Server PostgreSQL-like read-committed semantics (readers do not
+    block writers). No-op on sqlite/postgresql: the engine is checked before
+    django_db_setup is requested, so non-mssql runs never build the test database
+    just because of this fixture. The blocker is lifted because this runs outside
+    any django_db test context.
+    """
+    if settings.DATABASES['default']['ENGINE'] != 'ansible_base.backends.mssql':
+        return
+
+    request.getfixturevalue('django_db_setup')
+
+    from django.db import connection
+
+    if connection.settings_dict['NAME'] == 'master':
+        # pytest-django only creates the test database when the session
+        # contains django_db-marked tests; a session of pure unit tests sets
+        # nothing up and the connection still points at the settings default
+        # (master) — there is no test database to set RCSI on.
+        return
+
+    with django_db_blocker.unblock():
+        with connection.cursor() as cursor:
+            cursor.execute(f"ALTER DATABASE [{connection.settings_dict['NAME']}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE")
+
+
 @pytest.fixture
 def mock_access():
     @contextmanager

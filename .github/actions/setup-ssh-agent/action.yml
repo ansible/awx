@@ -14,10 +14,21 @@ runs:
       run: |
         if [[ -z "${{ inputs.ssh-private-key }}" ]]; then
           ssh-keygen -t ed25519 -C "github-actions" -N "" -f ~/.ssh/id_ed25519
+          KEY=$(cat ~/.ssh/id_ed25519)
+          printf '%s\n' "$KEY" | while IFS= read -r line; do
+            if [ -n "$line" ]; then
+              echo "::add-mask::$line"
+            fi
+          done
           echo "SSH_PRIVATE_KEY<<EOF" >> $GITHUB_OUTPUT
-          cat ~/.ssh/id_ed25519 >> $GITHUB_OUTPUT
+          echo "$KEY" >> $GITHUB_OUTPUT
           echo "EOF" >> $GITHUB_OUTPUT
         else
+          printf '%s\n' "${{ inputs.ssh-private-key }}" | while IFS= read -r line; do
+            if [ -n "$line" ]; then
+              echo "::add-mask::$line"
+            fi
+          done
           echo "SSH_PRIVATE_KEY<<EOF" >> $GITHUB_OUTPUT
           echo "${{ inputs.ssh-private-key }}" >> $GITHUB_OUTPUT
           echo "EOF" >> $GITHUB_OUTPUT

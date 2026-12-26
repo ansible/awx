@@ -70,3 +70,22 @@ def test_soft_restore():
                 assert hm.last_deleted is None
             else:
                 assert hm.last_deleted == current_time
+
+
+@pytest.mark.django_db
+def test_bulk_create_ignore_conflicts_mixed_batch():
+    current_time = now()
+    HostMetric.objects.create(hostname='existing', last_automation=current_time, automated_counter=7)
+
+    HostMetric.objects.bulk_create(
+        [
+            HostMetric(hostname='existing', last_automation=current_time, automated_counter=99),
+            HostMetric(hostname='new1', last_automation=current_time),
+            HostMetric(hostname='new2', last_automation=current_time),
+        ],
+        ignore_conflicts=True,
+    )
+
+    assert sorted(HostMetric.objects.values_list('hostname', flat=True)) == ['existing', 'new1', 'new2']
+    # the pre-existing row was not overwritten by the conflicting entry
+    assert HostMetric.objects.get(hostname='existing').automated_counter == 7

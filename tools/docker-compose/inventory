@@ -17,3 +17,13 @@ localhost ansible_connection=local ansible_python_interpreter="/usr/bin/env pyth
 
 # awx_image="ghcr.io/ansible/awx_devel"
 # migrate_local_docker=false
+
+# SQL Server Development Environment (AAP-98734 tech preview)
+# Set to true to run the dev stack on SQL Server 2025 instead of PostgreSQL.
+# The container accepts Microsoft's EULA on your behalf; the post-migrate
+# receiver provisions Service Broker + RCSI automatically on first migrate.
+# mssql_enabled=false
+# mssql_image="mcr.microsoft.com/mssql/server:2022-latest"  # Apple Silicon: 2025 aborts under emulation
+# mssql_sa_password="YourStrong!Passw0rd"
+# mssql_port=1433
+# mssql_collation="Latin1_General_100_CS_AS"

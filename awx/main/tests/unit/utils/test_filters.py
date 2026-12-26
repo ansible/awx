@@ -62,12 +62,28 @@ class mockHost:
     def __init__(self):
         print("Host mock created")
         self.objects = mockObjects()
-        fields = [Field(name='name'), Field(name='description'), Field(name='created_by', related_model=mockUser())]
+        fields = [Field(name='name'), Field(name='description'), Field(name='created_by', related_model=mockUser()), Field(name='ansible_facts_modified')]
         self._meta = Meta(fields=fields)
 
 
+class _ForceNoJsonContains:
+    """Force the flag so KeyTransform expectations hold on any test database.
+
+    Backends without JSONField __contains support (sqlite, SQL Server via
+    mssql-django) compile scalar fact paths to KeyTransform chains; the
+    default test database (sqlite) has the flag false natively, but pin it
+    anyway so these classes hold under any settings module.
+    """
+
+    @pytest.fixture(autouse=True)
+    def no_json_contains(self, monkeypatch):
+        from django.db import connection
+
+        monkeypatch.setattr(connection.features, 'supports_json_field_contains', False)
+
+
 @mock.patch('awx.main.utils.filters.get_model', return_value=mockHost())
-class TestSmartFilterQueryFromString:
+class TestSmartFilterQueryFromString(_ForceNoJsonContains):
     @mock.patch(
         'ansible_base.rest_filters.rest_framework.field_lookup_backend.get_fields_from_path', lambda model, path, **kwargs: ([model], path)
     )  # disable field filtering, because a__b isn't a real Host field
@@ -82,8 +98,8 @@ class TestSmartFilterQueryFromString:
             ('a__b__c=true', Q(**{"a__b__c": True})),
             ('a__b__c=false', Q(**{"a__b__c": False})),
             ('a__b__c=null', Q(**{"a__b__c": None})),
-            ('ansible_facts__a="true"', Q(**{"ansible_facts__contains": {"a": "true"}})),
-            ('ansible_facts__a__exact="true"', Q(**{"ansible_facts__contains": {"a": "true"}})),
+            ('ansible_facts__a="true"', Q(**{"ansible_facts__a": "true"})),
+            ('ansible_facts__a__exact="true"', Q(**{"ansible_facts__a": "true"})),
             # ('"a__b\"__c"="true"', Q(**{u"a__b\"__c": "true"})),
             # ('a__b\"__c="true"', Q(**{u"a__b\"__c": "true"})),
         ],
@@ -119,7 +135,7 @@ class TestSmartFilterQueryFromString:
         "filter_string,q_expected",
         [
             ('(a=abc\u1f5e3def)', Q(**{"a": "abc\u1f5e3def"})),
-            ('(ansible_facts__a=abc\u1f5e3def)', Q(**{"ansible_facts__contains": {"a": "abc\u1f5e3def"}})),
+            ('(ansible_facts__a=abc\u1f5e3def)', Q(**{"ansible_facts__a": "abc\u1f5e3def"})),
         ],
     )
     def test_unicode(self, mock_get_host_model, filter_string, q_expected):
@@ -175,7 +191,7 @@ class TestSmartFilterQueryFromString:
         "filter_string,q_expected",
         [
             # ('a__b__c[]="true"', Q(**{u"a__b__c__contains": u"\"true\""})),
-            ('ansible_facts__a="true"', Q(**{"ansible_facts__contains": {"a": "true"}})),
+            ('ansible_facts__a="true"', Q(**{"ansible_facts__a": "true"})),
             # ('"a__b\"__c"="true"', Q(**{u"a__b\"__c": "true"})),
             # ('a__b\"__c="true"', Q(**{u"a__b\"__c": "true"})),
         ],
@@ -187,8 +203,13 @@ class TestSmartFilterQueryFromString:
     @pytest.mark.parametrize(
         "filter_string,q_expected",
         [
-            ('ansible_facts__a=null', Q(**{"ansible_facts__contains": {"a": None}})),
-            ('ansible_facts__c="null"', Q(**{"ansible_facts__contains": {"c": "\"null\""}})),
+            # unquoted null compiles to __isnull on KeyTransform backends: a
+            # JSON-null comparison against the string 'null' would instead
+            # match hosts whose fact is the *string* "null" and never hosts
+            # whose fact is JSON null (see _json_path_to_contains)
+            ('ansible_facts__a=null', Q(**{"ansible_facts__a__isnull": True})),
+            ('ansible_facts__c="null"', Q(ansible_facts__c='"null"')),
+            ('ansible_facts__a=', Q(ansible_facts__a="")),
         ],
     )
     def test_contains_query_generated_null(self, mock_get_host_model, filter_string, q_expected):
@@ -208,7 +229,7 @@ class TestSmartFilterQueryFromString:
             ),
             (
                 'search=foo or ansible_facts__a=null',
-                Q(Q(**{"name__icontains": "foo"}) | Q(**{"description__icontains": "foo"})) | Q(**{"ansible_facts__contains": {"a": None}}),
+                Q(Q(**{"name__icontains": "foo"}) | Q(**{"description__icontains": "foo"})) | Q(**{"ansible_facts__a__isnull": True}),
             ),
         ],
     )
@@ -222,3 +243,121 @@ class TestSmartFilterQueryFromString:
 #('facts__facts__arr[]="foo"', 1),
 #('facts__facts__arr_nested[]__a[]="foo"', 1),
 '''
+
+
+@mock.patch('awx.main.utils.filters.get_model', return_value=mockHost())
+class TestSmartFilterContainmentPaths:
+    """PostgreSQL (and any backend with JSONField containment support) keeps
+    the GIN-index-backed __contains shape for scalar fact paths; every
+    fallback shape (null, quoted null, integer-like pieces, lookup-name
+    collisions) is pinned here too, since it is the production backend that
+    runs them."""
+
+    @pytest.fixture(autouse=True)
+    def json_contains_supported(self, monkeypatch):
+        from django.db import connection
+
+        monkeypatch.setattr(connection.features, 'supports_json_field_contains', True)
+
+    @pytest.mark.parametrize(
+        "filter_string,q_expected",
+        [
+            ('ansible_facts__a="true"', Q(**{"ansible_facts__contains": {"a": "true"}})),
+            ('ansible_facts__a__b__c="x"', Q(**{"ansible_facts__contains": {"a": {"b": {"c": "x"}}}})),
+            ('ansible_facts__a__b[]="x"', Q(**{"ansible_facts__contains": {"a": {"b": ["x"]}}})),
+            # a fact key literally named 'search' stays a fact path
+            ('ansible_facts__a__search=x', Q(**{"ansible_facts__contains": {"a": {"search": "x"}}})),
+            # unquoted null keeps PostgreSQL containment: JSON null only
+            ('ansible_facts__a=null', Q(**{"ansible_facts__contains": {"a": None}})),
+            # the quoted-"null" value quirk predates the KeyTransform work
+            ('ansible_facts__c="null"', Q(**{"ansible_facts__contains": {"c": '"null"'}})),
+            ('ansible_facts__a=', Q(**{"ansible_facts__contains": {"a": ""}})),
+            # integer-like components are object keys in the containment form
+            # (PostgreSQL semantics), not array indexes
+            ('ansible_facts__devices__0__model=x', Q(**{"ansible_facts__contains": {"devices": {"0": {"model": "x"}}}})),
+            # pieces colliding with JSONField lookup names stay fact keys in
+            # the containment shape, never parsed lookups — including the
+            # explicit __isnull spelling a user could write
+            ('ansible_facts__a__contains__exact=x', Q(**{"ansible_facts__contains": {"a": {"contains": "x"}}})),
+            ('ansible_facts__a__isnull=true', Q(**{"ansible_facts__contains": {"a": {"isnull": True}}})),
+            ('ansible_facts__exact__a=x', Q(**{"ansible_facts__contains": {"exact": {"a": "x"}}})),
+        ],
+    )
+    def test_contains_query_generated_with_support(self, mock_get_host_model, filter_string, q_expected):
+        q = SmartFilter.query_from_string(filter_string)
+        assert str(q) == str(q_expected)
+
+
+@mock.patch('awx.main.utils.filters.get_model', return_value=mockHost())
+class TestSmartFilterSearchExpansion(_ForceNoJsonContains):
+    """JSON fact paths never dispatch to relationship-search expansion, on any
+    backend — ansible_facts__a__search addresses a fact key named 'search'."""
+
+    def test_fact_path_with_search_key_stays_a_fact_path(self, mock_get_host_model):
+        q = SmartFilter.query_from_string('ansible_facts__a__search=x')
+        assert 'name__icontains' not in str(q)
+        # the fact path survives: a KeyTransform chain (default on this
+        # backend), never a relationship search over Host fields
+        assert 'ansible_facts__a__search' in str(q)
+
+
+@mock.patch('awx.main.utils.filters.get_model', return_value=mockHost())
+class TestSmartFilterFallbackShapes(_ForceNoJsonContains):
+    """Paths the KeyTransform compilation deliberately declines — lookup-name
+    collisions and integer-like pieces — fall back to the containment shape
+    even when the backend would prefer KeyTransform chains; unquoted null
+    compiles to __isnull instead of a (backend-divergent) JSON-null equality."""
+
+    @pytest.mark.parametrize(
+        "filter_string,q_expected",
+        [
+            ('ansible_facts__a__b__c="x"', Q(**{"ansible_facts__a__b__c": "x"})),
+            # unquoted null is emitted as __isnull on KeyTransform backends;
+            # see _json_path_to_contains for the JSON-null/comparison trap
+            ('ansible_facts__a=null', Q(**{"ansible_facts__a__isnull": True})),
+            # a piece colliding with a JSONField lookup name stays a fact key
+            # via the containment shape, never a parsed lookup
+            ('ansible_facts__a__contains__exact=x', Q(**{"ansible_facts__contains": {"a": {"contains": "x"}}})),
+            ('ansible_facts__a__isnull=true', Q(**{"ansible_facts__contains": {"a": {"isnull": True}}})),
+            # integer-like components are object keys in the containment form
+            # (PostgreSQL semantics), not array indexes — including the signed
+            # and whitespace forms Django's int() parsing accepts
+            ('ansible_facts__devices__0__model=x', Q(**{"ansible_facts__contains": {"devices": {"0": {"model": "x"}}}})),
+            ('ansible_facts__devices__+0__model=x', Q(**{"ansible_facts__contains": {"devices": {"+0": {"model": "x"}}}})),
+            ('ansible_facts__devices__-1__model=x', Q(**{"ansible_facts__contains": {"devices": {"-1": {"model": "x"}}}})),
+        ],
+    )
+    def test_forced_key_transform(self, mock_get_host_model, filter_string, q_expected):
+        q = SmartFilter.query_from_string(filter_string)
+        assert str(q) == str(q_expected)
+
+
+@mock.patch('awx.main.utils.filters.get_model', return_value=mockHost())
+class TestSmartFilterPrefixFields(_ForceNoJsonContains):
+    """Fields sharing the ansible_facts prefix (ansible_facts_modified) are
+    real Host fields, not JSON fact paths."""
+
+    @pytest.mark.parametrize(
+        "filter_string,q_expected",
+        [
+            ('ansible_facts_modified=x', Q(**{"ansible_facts_modified": "x"})),
+            ('ansible_facts_modified__exact=x', Q(**{"ansible_facts_modified__exact": "x"})),
+        ],
+    )
+    def test_prefix_field_stays_a_host_field(self, mock_get_host_model, filter_string, q_expected):
+        q = SmartFilter.query_from_string(filter_string)
+        assert str(q) == str(q_expected)
+
+    def test_prefix_field_search_raises_unknown_relation(self, mock_get_host_model):
+        """With the real get_model, ansible_facts_modified is not a related
+        model, so the relationship search fails with an unknown-relation
+        error (mocked here selectively: only 'host' resolves)."""
+
+        def selective_get_model(name):
+            if name == 'host':
+                return mockHost()
+            raise LookupError('No related field named %s' % name)
+
+        with mock.patch('awx.main.utils.filters.get_model', side_effect=selective_get_model):
+            with pytest.raises(Exception):
+                SmartFilter.query_from_string('ansible_facts_modified__search=x')
