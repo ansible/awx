@@ -9,7 +9,7 @@ from django.conf import settings
 # AWX
 import awx.main.fields
 from awx.main.models import Host
-from ._sqlite_helper import dbawaremigrations
+from ._vendor_aware import dbawaremigrations
 
 
 def replaces():
@@ -366,7 +366,7 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name='host',
             name='insights_system_id',
-            field=models.TextField(default=None, help_text='Red Hat Insights host unique identifier.', null=True, db_index=True, blank=True),
+            field=models.TextField(default=None, help_text='Red Hat Insights host unique identifier.', null=True, blank=True),
         ),
         migrations.AddField(
             model_name='inventory',

@@ -4,6 +4,8 @@
 # PostgreSQL-only environments never need unixODBC or Microsoft's driver
 # binaries. Versions resolve independently against the base lockfile;
 # refresh with: cd requirements && ./updater.sh mssql
+# the sql_server Service Broker broker, same release as the base pg-notify pin
+dispatcherd[sqlserver]
 mssql-django
 mssql-python
 mssql-python-rs

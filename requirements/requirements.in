@@ -75,6 +75,7 @@ setuptools-scm[toml]
 setuptools-rust>=0.11.4  # cryptography build dep
 pkgconfig>=1.5.1  # xmlsec build dep - needed for offline build
 django-flags>=5.0.13
-dispatcherd[pg-notify]  # tasking system, previously part of AWX code base
+# Floor tracks the sql_server Service Broker broker's release so both brokers are the same version
+dispatcherd[pg-notify]>=2026.11.19  # tasking system, previously part of AWX code base
 protobuf>=4.25.8 # CVE-2025-4565
 idna>=3.10 # CVE-2024-3651

@@ -5,12 +5,10 @@
 from io import StringIO
 import datetime
 import decimal
-import codecs
 import json
 import logging
 import os
 import re
-import subprocess
 import tempfile
 from collections import OrderedDict
 
@@ -24,6 +22,8 @@ from django.db import models, connection, transaction
 # psycopg
 from psycopg import sql
 from django.db.models.constraints import UniqueConstraint
+from django.db.utils import ProgrammingError
+from django.db.models.functions import Concat, Length
 from django.core.exceptions import NON_FIELD_ERRORS
 from django.utils.translation import gettext_lazy as _
 from django.utils.timezone import now
@@ -1080,7 +1080,17 @@ class UnifiedJob(
 
     @property
     def result_stdout_text(self):
-        related = UnifiedJobDeprecatedStdout.objects.get(pk=self.pk)
+        try:
+            related = UnifiedJobDeprecatedStdout.objects.get(pk=self.pk)
+        except ProgrammingError as exc:
+            # Schemas built without the deprecated stdout column (fresh
+            # SQL Server test databases) simply carry no legacy stdout;
+            # the event-stream path serves the whole read. Only that
+            # missing column reads as empty — a transient failure or an
+            # unrelated schema fault must surface, not read as empty.
+            if connection.vendor == 'postgresql' or 'result_stdout_text' not in str(exc):
+                raise
+            return ''
         return related.result_stdout_text or ''
 
     @result_stdout_text.setter
@@ -1130,107 +1140,132 @@ class UnifiedJob(
 
     def result_stdout_raw_handle(self, enforce_max_bytes=True):
         """
-        This method returns a file-like object ready to be read which contains
-        all stdout for the UnifiedJob.
+        Return a file-like object, positioned at the start, containing all
+        stdout for the UnifiedJob. The caller owns it and must close it.
 
-        If the size of the file is greater than
-        `settings.STDOUT_MAX_BYTES_DISPLAY`, a StdoutMaxBytesExceeded exception
-        will be raised.
+        With enforce_max_bytes, stdout is built in memory (a StringIO), and
+        StdoutMaxBytesExceeded is raised when it is larger than
+        `settings.STDOUT_MAX_BYTES_DISPLAY`.
+
+        Without it (full downloads), stdout is spooled to an unnamed temporary
+        file in `settings.JOBOUTPUT_ROOT` to avoid ballooning memory. The file
+        never has a directory entry (O_TMPFILE on Linux), so the kernel frees
+        it when the handle is closed, even if the process dies first; nothing
+        is ever left behind to purge. newline='' keeps CR and CRLF exactly as
+        written, as the codecs.open() read handle used to.
         """
-        max_supported = settings.STDOUT_MAX_BYTES_DISPLAY
-
         if enforce_max_bytes:
-            # If enforce_max_bytes is True, we're not grabbing the whole file,
-            # just the first <settings.STDOUT_MAX_BYTES_DISPLAY> bytes;
-            # in this scenario, it's probably safe to use a StringIO.
             fd = StringIO()
         else:
-            # If enforce_max_bytes = False, that means they're downloading
-            # the entire file.  To avoid ballooning memory, let's write the
-            # stdout content to a temporary disk location
-            if not os.path.exists(settings.JOBOUTPUT_ROOT):
-                os.makedirs(settings.JOBOUTPUT_ROOT)
-            fd = tempfile.NamedTemporaryFile(
-                mode='w', prefix='{}-{}-'.format(self.model_to_str(), self.pk), suffix='.out', dir=settings.JOBOUTPUT_ROOT, encoding='utf-8'
-            )
-            from awx.main.tasks.system import purge_old_stdout_files  # circular import
+            os.makedirs(settings.JOBOUTPUT_ROOT, exist_ok=True)
+            fd = tempfile.TemporaryFile(mode='w+', encoding='utf-8', newline='', dir=settings.JOBOUTPUT_ROOT)
+        try:
+            self._write_stdout(fd, enforce_max_bytes)
+            fd.seek(0)
+        except BaseException:
+            fd.close()
+            raise
+        return fd
 
-            purge_old_stdout_files.apply_async()
+    def _write_stdout(self, fd, enforce_max_bytes):
+        """
+        Write this job's stdout to fd.
 
-        # Before the addition of event-based stdout, older versions of
-        # awx stored stdout as raw text blobs in a certain database column
-        # (`main_unifiedjob.result_stdout_text`)
-        # For older installs, this data still exists in the database; check for
-        # it and use if it exists
+        Before the addition of event-based stdout, older versions of awx
+        stored stdout as raw text blobs in the `main_unifiedjob.result_stdout_text`
+        column; for older installs that data still exists, and is used when
+        present.
+
+        Otherwise stdout is the concatenated `stdout` column of the job's
+        events, streamed with COPY rather than the Django ORM: event stdout
+        can total many MB, and building model objects for it would balloon
+        memory. COPY's text format escapes each row's CRLFs as the literal
+        `\\r\\n`, which is turned back into a line break as each row is written.
+        """
+        max_supported = settings.STDOUT_MAX_BYTES_DISPLAY
         legacy_stdout_text = self.result_stdout_text
         if legacy_stdout_text:
             if enforce_max_bytes and len(legacy_stdout_text) > max_supported:
                 raise StdoutMaxBytesExceeded(len(legacy_stdout_text), max_supported)
             fd.write(legacy_stdout_text)
-            if hasattr(fd, 'name'):
-                fd.flush()
-                return codecs.open(fd.name, 'r', encoding='utf-8')
+            return
+
+        if enforce_max_bytes:
+            # detect the length of all stdout for this UnifiedJob, and
+            # if it exceeds settings.STDOUT_MAX_BYTES_DISPLAY bytes,
+            # don't bother actually fetching the data
+            # PostgreSQL and SQLite length() count every character, so they
+            # keep devel's original expression exactly — no per-row concat
+            # allocation. T-SQL's LEN excludes trailing spaces, so SQL Server
+            # needs the sentinel form instead: appending one character makes
+            # the trailing spaces interior (LEN counts them) and subtracting
+            # one per row restores the exact total. Only char-32 spaces are
+            # trimmed by LEN, and CONCAT treats NULL as empty, so one
+            # sentinel character is sufficient and NULL rows count as zero.
+            if connection.vendor == 'microsoft':
+                from django.db.models import Value
+
+                total = self.get_event_queryset().aggregate(total=models.Sum(Length(Concat('stdout', Value('.'))) - Value(1)))['total'] or 0
             else:
-                # we just wrote to this StringIO, so rewind it
-                fd.seek(0)
-                return fd
+                total = self.get_event_queryset().aggregate(total=models.Sum(Length('stdout')))['total'] or 0
+            if total > max_supported:
+                raise StdoutMaxBytesExceeded(total, max_supported)
+
+        # PostgreSQL keeps its proprietary COPY TO STDOUT read: it emits one
+        # wire-escaped value per row with the row delimiter between rows, and
+        # _copy_event_stdout_to_fd preserves that byte-for-byte (unescaping
+        # inline) so downloads stay identical to the historical output.
+        if connection.vendor == 'postgresql':
+            self._copy_event_stdout_to_fd(fd)
         else:
-            # Note: the code in this block _intentionally_ does not use the
-            # Django ORM because of the potential size (many MB+) of
-            # `main_jobevent.stdout`; we *do not* want to generate queries
-            # here that construct model objects by fetching large gobs of
-            # data (and potentially ballooning memory usage); instead, we
-            # just want to write concatenated values of a certain column
-            # (`stdout`) directly to a file
+            # SQL Server (and SQLite) have no COPY; _stream_event_stdout_to_fd
+            # reads the same rows in start_line order through the ORM and
+            # restores the row delimiter each event's recorded line span says
+            # Runner stripped.
+            self._stream_event_stdout_to_fd(fd)
 
-            with connection.cursor() as cursor:
-                if enforce_max_bytes:
-                    # detect the length of all stdout for this UnifiedJob, and
-                    # if it exceeds settings.STDOUT_MAX_BYTES_DISPLAY bytes,
-                    # don't bother actually fetching the data
-                    total = self.get_event_queryset().aggregate(total=models.Sum(models.Func(models.F('stdout'), function='LENGTH')))['total'] or 0
-                    if total > max_supported:
-                        raise StdoutMaxBytesExceeded(total, max_supported)
+    def _copy_event_stdout_to_fd(self, fd):
+        """Preserve PostgreSQL COPY's row delimiters and text escaping."""
+        event_model = self.event_class
+        where_parts = [
+            sql.SQL('{} = {}').format(sql.Identifier(event_model.JOB_REFERENCE), sql.Literal(self.id)),
+            sql.SQL("stdout != ''"),
+        ]
+        if not self.has_unpartitioned_events:
+            where_parts.insert(0, sql.SQL('job_created = {}').format(sql.Literal(self.created)))
 
-                tbl = self._meta.db_table + 'event'
-                where_parts = [
-                    sql.SQL('{} = {}').format(sql.Identifier(self.event_parent_key), sql.Literal(self.id)),
-                    sql.SQL("stdout != ''"),
-                ]
-                if self.has_unpartitioned_events:
-                    tbl = '_unpartitioned_' + tbl
-                else:
-                    where_parts.insert(0, sql.SQL('job_created = {}').format(sql.Literal(self.created)))
+        copy_sql = sql.SQL('COPY (SELECT stdout FROM {} WHERE {} ORDER BY start_line) TO STDOUT').format(
+            sql.Identifier(event_model._meta.db_table),
+            sql.SQL(' AND ').join(where_parts),
+        )
+        with connection.cursor() as cursor, cursor.copy(copy_sql) as copy:
+            # COPY TO emits one complete row per read. Normalize escaped CRLF
+            # inline for both display and downloads, as the old sed pass did.
+            while data := copy.read():
+                fd.write(smart_str(bytes(data)).replace('\\r\\n', '\n'))
 
-                copy_sql = sql.SQL('COPY (SELECT stdout FROM {} WHERE {} ORDER BY start_line) TO STDOUT').format(
-                    sql.Identifier(tbl),
-                    sql.SQL(' AND ').join(where_parts),
-                )
-                # psycopg3's copy writes bytes, but callers of this
-                # function assume a str-based fd will be returned; decode
-                # .write() calls on the fly to maintain this interface
-                with cursor.copy(copy_sql) as copy:
-                    while data := copy.read():
-                        fd.write(smart_str(bytes(data)))
+    def _stream_event_stdout_to_fd(self, fd):
+        """Write non-empty events in line order."""
 
-                if hasattr(fd, 'name'):
-                    # If we're dealing with a physical file, use `sed` to clean
-                    # up escaped line sequences
-                    fd.flush()
-                    subprocess.Popen("sed -i 's/\\\\r\\\\n/\\n/g' {}".format(fd.name), shell=True).wait()
-                    return codecs.open(fd.name, 'r', encoding='utf-8')
-                else:
-                    # If we're dealing with an in-memory string buffer, use
-                    # string.replace()
-                    fd = StringIO(fd.getvalue().replace('\\r\\n', '\n'))
-                    return fd
+        # Runner strips trailing CR/LF. Restore the row boundary that COPY
+        # supplies, using the recorded line span, without doubling a
+        # terminator already present in the data.
+        rows = self.get_event_queryset().exclude(stdout='').order_by('start_line').values_list('stdout', 'start_line', 'end_line')
+        for stdout, start_line, end_line in rows.iterator(chunk_size=10000):
+            stdout = stdout.replace('\r\n', '\n').replace('\\r\\n', '\n')
+            fd.write(stdout)
+            if end_line - start_line > stdout.count('\n'):
+                fd.write('\n')
 
     def _fix_double_escapes(self, content):
-        """
-        Collapse double-escaped sequences into single-escaped form.
-        """
-        # Replace \\ followed by one of ' " \ n r t
-        return re.sub(r'\\([\'"\\nrt])', r'\1', content)
+        """Collapse escape sequences for human-readable output."""
+        if connection.vendor == 'postgresql':
+            return re.sub(r'\\([\'"\\nrt])', r'\1', content)
+        # Replace a DOUBLED backslash followed by one of ' " \ n r t with a
+        # single backslash and the character. Requiring the doubled backslash
+        # keeps single ones intact: a stored Windows path C:\temp must survive
+        # display, where collapsing the backslash-t would render C:temp.
+        return re.sub(r'\\\\([\'"\\nrt])', r'\\\1', content)
 
     def _escape_ascii(self, content):
         # Remove ANSI escape sequences used to embed event data.

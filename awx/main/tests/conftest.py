@@ -51,6 +51,13 @@ def _mssql_read_committed_snapshot(request, django_db_blocker):
 
     from django.db import connection
 
+    if connection.settings_dict['NAME'] == 'master':
+        # pytest-django only creates the test database when the session
+        # contains django_db-marked tests; a session of pure unit tests sets
+        # nothing up and the connection still points at the settings default
+        # (master) — there is no test database to set RCSI on.
+        return
+
     with django_db_blocker.unblock():
         with connection.cursor() as cursor:
             cursor.execute(f"ALTER DATABASE [{connection.settings_dict['NAME']}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE")
