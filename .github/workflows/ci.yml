@@ -203,6 +203,15 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           private-github-key: ${{ secrets.PRIVATE_GITHUB_KEY }}
 
+      # The uncached awx_devel build leaves its BuildKit cache and the
+      # pre-pulled (now dangling) devel image behind; reclaim that space
+      # before the SQL Server suite runs, as the awx-operator job does.
+      - name: Free disk space after Docker build
+        run: |
+          docker builder prune -af
+          docker image prune -f
+          df -h /
+
       - name: Wait for SQL Server to accept connections
         run: >-
           timeout 120 bash -c
@@ -249,7 +258,14 @@ jobs:
       # - inventory_import id: unit test whose mssql path performs DB access
       #   without the django_db mark.
       - name: Run the test suite against SQL Server
-        run: make mssql-test TESTS="$MSSQL_TEST_TARGETS"
+        # Test the image the build step just produced, resolved the same way
+        # awx_devel_image tags it (<repo>_devel:<COMPOSE_TAG>). The Makefile
+        # default (ghcr.io/ansible/awx_devel:devel) only matches in ansible/awx;
+        # elsewhere it pulls a second multi-GB image and exhausts the runner disk.
+        run: |
+          MSSQL_TEST_IMAGE="$(DEV_DOCKER_TAG_BASE="ghcr.io/${OWNER_LC}" make -s print-DEVEL_IMAGE_NAME)"
+          echo "Running the SQL Server suite in ${MSSQL_TEST_IMAGE}"
+          make mssql-test MSSQL_TEST_IMAGE="${MSSQL_TEST_IMAGE}" TESTS="$MSSQL_TEST_TARGETS"
         env:
           MSSQL_SA_PASSWORD: YourStrong!Passw0rd
           AWX_TEST_DB_PORT: '1433'
