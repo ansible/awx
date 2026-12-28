@@ -1,0 +1,2 @@
+bugfixes:
+  - job_wait / ad_hoc_command_wait - map Controller API timestamp to ``finished_at`` and return ``finished`` as a bool so it does not collide with ansible-core's reserved async result key (AAP-106266).

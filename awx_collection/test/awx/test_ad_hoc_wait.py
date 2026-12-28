@@ -14,7 +14,8 @@ def test_ad_hoc_command_wait_successful(run_module, admin_user):
     result = run_module('ad_hoc_command_wait', dict(command_id=command.id), admin_user)
     result.pop('invocation', None)
     result['elapsed'] = float(result['elapsed'])
-    assert result.pop('finished', '')[:10] == str(command.finished)[:10]
+    assert result.pop('finished') is True
+    assert result.pop('finished_at', '')[:10] == str(command.finished)[:10]
     assert result.pop('started', '')[:10] == str(command.started)[:10]
     assert result.pop('status', "successful"), result
     assert result.get('changed') is False
@@ -26,7 +27,8 @@ def test_ad_hoc_command_wait_failed(run_module, admin_user):
     result = run_module('ad_hoc_command_wait', dict(command_id=command.id), admin_user)
     result.pop('invocation', None)
     result['elapsed'] = float(result['elapsed'])
-    assert result.pop('finished', '')[:10] == str(command.finished)[:10]
+    assert result.pop('finished') is True
+    assert result.pop('finished_at', '')[:10] == str(command.finished)[:10]
     assert result.pop('started', '')[:10] == str(command.started)[:10]
     assert result.get('changed') is False
     assert result.pop('status', "failed"), result
