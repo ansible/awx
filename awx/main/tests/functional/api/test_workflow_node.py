@@ -4,6 +4,7 @@ import json
 from awx.api.versioning import reverse
 
 from awx.main.models.activity_stream import ActivityStream
+from awx.main.models.ha import InstanceGroup
 from awx.main.models.inventory import Inventory
 from awx.main.models.jobs import JobTemplate
 from awx.main.models.schedules import Schedule
@@ -66,6 +67,7 @@ def test_node_extra_data_patch_with_unprompted_labels(inventory, project, organi
         playbook='helloworld.yml',
         ask_variables_on_launch=True,
         ask_labels_on_launch=False,
+        ask_instance_groups_on_launch=False,
     )
     label = Label.objects.create(name='repro-label', organization=organization)
 
@@ -83,12 +85,10 @@ def test_node_extra_data_patch_with_unprompted_labels(inventory, project, organi
 
 @pytest.mark.django_db
 @pytest.mark.parametrize('method', ['patch', 'put'])
-def test_node_extra_data_update_with_unchanged_ujt_and_unprompted_labels(
-    method, inventory, project, organization, workflow_job_template, patch, put, admin_user
-):
+def test_node_extra_data_update_with_unchanged_ujt_and_unprompted_m2m(method, inventory, project, organization, workflow_job_template, patch, put, admin_user):
     """AAP-41742 / AAP-75202: the UI PATCHes and the API browser PUTs include
     unified_job_template (unchanged). That must not trigger re-validation of the
-    persisted labels when the JT has ask_labels_on_launch=False."""
+    persisted labels or instance groups when the JT does not prompt for them."""
     jt = JobTemplate.objects.create(
         inventory=inventory,
         project=project,
@@ -104,6 +104,7 @@ def test_node_extra_data_update_with_unchanged_ujt_and_unprompted_labels(
         extra_data={'foo': 'bar'},
     )
     node.labels.add(label)
+    node.instance_groups.add(InstanceGroup.objects.create(name='repro-ig'))
 
     url = reverse('api:workflow_job_template_node_detail', kwargs={'pk': node.pk})
     payload = {'unified_job_template': jt.pk, 'extra_data': {'foo': 'edited'}}
