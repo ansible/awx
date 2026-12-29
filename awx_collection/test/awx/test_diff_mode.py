@@ -8,7 +8,7 @@ from unittest import mock
 import pytest
 
 from awx.api.serializers import UserSerializer
-from awx.main.models import Credential, JobTemplate, Label, NotificationTemplate, Organization, User
+from awx.main.models import Credential, Inventory, JobTemplate, Label, NotificationTemplate, Organization, User
 
 HIDDEN = 'VALUE_SPECIFIED_IN_NO_LOG_PARAMETER'
 
@@ -96,12 +96,42 @@ def test_diff_associations(run_diff, job_template, organization, check_mode):
 
     assert result['changed']
     assert len(result['diff']) == 1
-    assert result['diff'][0]['before'] == {'description': '', 'labels': [old.id]}
-    assert result['diff'][0]['after'] == {'description': 'changed', 'labels': [new.id]}
+    assert result['diff'][0]['before'] == {'description': '', 'labels': ['old (id {0})'.format(old.id)]}
+    assert result['diff'][0]['after'] == {'description': 'changed', 'labels': ['new (id {0})'.format(new.id)]}
 
     result = run_diff('job_template', check_mode=True, name=job_template.name, labels=['old' if check_mode else 'new'])
     assert not result['changed']
     assert 'diff' not in result
+
+
+@pytest.mark.django_db
+def test_diff_related_names(run_diff, job_template, inventory, organization):
+    new_inventory = Inventory.objects.create(name='new-inv', organization=organization)
+    old, new = ('{0} (id {1})'.format(inv.name, inv.id) for inv in (inventory, new_inventory))
+
+    result = run_diff('job_template', name=job_template.name, inventory='new-inv')
+    assert result['diff'][0]['before'] == {'inventory': old}
+    assert result['diff'][0]['after'] == {'inventory': new}
+
+    result = run_diff('job_template', name=job_template.name, state='absent')
+    assert result['diff'][0]['before']['inventory'] == old
+    # The id of the object itself stays as it is
+    assert result['diff'][0]['before']['id'] == job_template.id
+
+
+@pytest.mark.django_db
+def test_diff_unknown_name(collection_import):
+    """An object without a known name is shown by its id, also if an object of another type has the same id."""
+    ControllerAPIModule = collection_import('plugins.module_utils.controller_api').ControllerAPIModule
+    module = ControllerAPIModule(argument_spec={}, direct_params={})
+    module._remember_name('projects', {'id': 1, 'name': 'foo'})
+
+    assert module._show_names({'project': 1, 'inventory': 1, 'credentials': [1], 'timeout': 1}) == {
+        'project': 'foo (id 1)',
+        'inventory': 1,
+        'credentials': [1],
+        'timeout': 1,
+    }
 
 
 @pytest.mark.django_db
@@ -110,7 +140,7 @@ def test_diff_create_with_associations(run_diff, project, inventory, organizatio
 
     result = run_diff('job_template', name='new-jt', playbook='helloworld.yml', project=project.name, inventory=inventory.name, labels=['foo'])
 
-    assert result['diff'][0]['after']['labels'] == [label.id]
+    assert result['diff'][0]['after']['labels'] == ['foo (id {0})'.format(label.id)]
     assert not JobTemplate.objects.filter(name='new-jt').exists()
 
 

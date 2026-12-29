@@ -371,9 +371,45 @@ class ControllerAPIModule(ControllerModule):
     HIDDEN_STRING = "VALUE_SPECIFIED_IN_NO_LOG_PARAMETER"
     # Fields of type password in the notification_configuration of any notification type
     NOTIFICATION_SECRETS = ('account_token', 'aws_secret_access_key', 'aws_session_token', 'grafana_key', 'password', 'token')
+    # Endpoints of the fields and associations that hold ids, used to show names in a diff
+    RELATED_ENDPOINTS = {
+        'always_nodes': 'workflow_job_template_nodes',
+        'children': 'groups',
+        'credential': 'credentials',
+        'credential_type': 'credential_types',
+        'credentials': 'credentials',
+        'default_environment': 'execution_environments',
+        'execution_environment': 'execution_environments',
+        'failure_nodes': 'workflow_job_template_nodes',
+        'galaxy_credentials': 'credentials',
+        'hosts': 'hosts',
+        'input_inventories': 'inventories',
+        'instance_groups': 'instance_groups',
+        'inventory': 'inventories',
+        'labels': 'labels',
+        'notification_templates_approvals': 'notification_templates',
+        'notification_templates_error': 'notification_templates',
+        'notification_templates_started': 'notification_templates',
+        'notification_templates_success': 'notification_templates',
+        'organization': 'organizations',
+        'project': 'projects',
+        'role_definition': 'role_definitions',
+        'signature_validation_credential': 'credentials',
+        'source_credential': 'credentials',
+        'source_project': 'projects',
+        'success_nodes': 'workflow_job_template_nodes',
+        'target_credential': 'credentials',
+        'team': 'teams',
+        'unified_job_template': 'unified_job_templates',
+        'user': 'users',
+        'webhook_credential': 'credentials',
+        'workflow_job_template': 'workflow_job_templates',
+    }
 
     def __init__(self, argument_spec, direct_params=None, error_callback=None, warn_callback=None, **kwargs):
         kwargs['supports_check_mode'] = True
+        # Names of the objects seen so far by endpoint and id
+        self.known_names = {}
 
         super().__init__(argument_spec=argument_spec, direct_params=direct_params, error_callback=error_callback, warn_callback=warn_callback, **kwargs)
         self.session = Request(cookies=CookieJar(), timeout=self.request_timeout, validate_certs=self.verify_ssl)
@@ -513,6 +549,7 @@ class ControllerAPIModule(ControllerModule):
                 # Since we did a name or ID search and got > 1 return something if the id matches
                 for asset in response['json']['results']:
                     if str(asset['id']) == name_or_id:
+                        self._remember_name(endpoint, asset)
                         return asset
             # We got > 1 and either didn't find something by ID (which means multiple names)
             # Or we weren't running with a or search and just got back too many to begin with.
@@ -522,6 +559,7 @@ class ControllerAPIModule(ControllerModule):
             self.json_output['id'] = response['json']['results'][0]['id']
             self.exit_json(**self.json_output)
 
+        self._remember_name(endpoint, response['json']['results'][0])
         return response['json']['results'][0]
 
     def fail_wanted_one(self, response, endpoint, query_params):
@@ -852,6 +890,29 @@ class ControllerAPIModule(ControllerModule):
             ]
         return item
 
+    def _remember_name(self, endpoint, item):
+        name = self.get_item_name(item, allow_unknown=True)
+        if 'id' in item and name != 'unknown':
+            self.known_names[(endpoint, item['id'])] = name
+
+    def _remember_related_names(self, item):
+        """The API returns the names of related objects in the summary_fields"""
+        for field, related_item in item.get('summary_fields', {}).items():
+            if field in self.RELATED_ENDPOINTS and isinstance(related_item, dict):
+                self._remember_name(self.RELATED_ENDPOINTS[field], related_item)
+
+    def _show_names(self, item):
+        """Return a copy of item with the names of related objects next to their ids, if the name is known"""
+
+        def show(endpoint, value):
+            if isinstance(value, list):
+                return [show(endpoint, entry) for entry in value]
+            if isinstance(value, int) and (endpoint, value) in self.known_names:
+                return '{0} (id {1})'.format(self.known_names[(endpoint, value)], value)
+            return value
+
+        return {field: show(self.RELATED_ENDPOINTS[field], value) if field in self.RELATED_ENDPOINTS else value for field, value in item.items()}
+
     def add_diff(self, header, before, after):
         """Record a change for diff mode, a module can change more than one object so this is a list"""
         if not self._diff or before == after:
@@ -860,8 +921,8 @@ class ControllerAPIModule(ControllerModule):
             {
                 'before_header': header,
                 'after_header': header,
-                'before': self._hide_secrets(before, self.ENCRYPTED_STRING),
-                'after': self._hide_secrets(after, self.HIDDEN_STRING),
+                'before': self._hide_secrets(self._show_names(before), self.ENCRYPTED_STRING),
+                'after': self._hide_secrets(self._show_names(after), self.HIDDEN_STRING),
             }
         )
 
@@ -877,7 +938,10 @@ class ControllerAPIModule(ControllerModule):
             old_ids = []
             if item_url:
                 response = self.get_all_endpoint('{0}{1}/'.format(item_url, association_type))
-                old_ids = [association['id'] for association in response['json']['results']]
+                for association in response['json']['results']:
+                    if association_type in self.RELATED_ENDPOINTS:
+                        self._remember_name(self.RELATED_ENDPOINTS[association_type], association)
+                    old_ids.append(association['id'])
             if association_type not in self.ordered_associations:
                 old_ids = sorted(set(old_ids))
                 new_ids = sorted(set(new_ids))
@@ -905,6 +969,7 @@ class ControllerAPIModule(ControllerModule):
             except KeyError as ke:
                 self.fail_json(msg="Unable to process delete of item due to missing data {0}".format(ke))
 
+            self._remember_related_names(existing_item)
             self.add_diff(
                 '{0} {1}'.format(item_type, item_name),
                 {field: value for field, value in existing_item.items() if field not in ('related', 'summary_fields')},
@@ -1193,6 +1258,7 @@ class ControllerAPIModule(ControllerModule):
 
             if self._diff:
                 # In check mode the module exits on the first request that would change something, so add everything up front
+                self._remember_related_names(existing_item)
                 before, after = self._get_association_changes(item_url, associations)
                 for field in new_item:
                     if self.objects_could_be_different(existing_item, new_item, field_set=[field]):
