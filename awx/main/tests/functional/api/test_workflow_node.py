@@ -85,32 +85,41 @@ def test_node_extra_data_patch_with_unprompted_labels(inventory, project, organi
 
 @pytest.mark.django_db
 @pytest.mark.parametrize('method', ['patch', 'put'])
-def test_node_extra_data_update_with_unchanged_ujt_and_unprompted_m2m(method, inventory, project, organization, workflow_job_template, patch, put, admin_user):
+@pytest.mark.parametrize('related', ['labels', 'instance_groups', 'credentials'])
+def test_node_update_with_unchanged_ujt_and_unprompted_related(
+    related, method, inventory, project, organization, workflow_job_template, machine_credential, patch, put, admin_user
+):
     """AAP-41742 / AAP-75202: the UI PATCHes and the API browser PUTs include
-    unified_job_template (unchanged). That must not trigger re-validation of the
-    persisted labels or instance groups when the JT does not prompt for them."""
+    unified_job_template (unchanged). That must not trigger re-validation of
+    persisted labels, instance groups or credentials that the JT does not
+    prompt for."""
     jt = JobTemplate.objects.create(
         inventory=inventory,
         project=project,
         playbook='helloworld.yml',
         ask_variables_on_launch=True,
         ask_labels_on_launch=False,
+        ask_instance_groups_on_launch=False,
+        ask_credential_on_launch=False,
     )
-    label = Label.objects.create(name='repro-label', organization=organization)
-
     node = WorkflowJobTemplateNode.objects.create(
         workflow_job_template=workflow_job_template,
         unified_job_template=jt,
         extra_data={'foo': 'bar'},
     )
-    node.labels.add(label)
-    node.instance_groups.add(InstanceGroup.objects.create(name='repro-ig'))
+    objs = {
+        'labels': lambda: Label.objects.create(name='repro-label', organization=organization),
+        'instance_groups': lambda: InstanceGroup.objects.create(name='repro-ig'),
+        'credentials': lambda: machine_credential,
+    }
+    getattr(node, related).add(objs[related]())
 
     url = reverse('api:workflow_job_template_node_detail', kwargs={'pk': node.pk})
     payload = {'unified_job_template': jt.pk, 'extra_data': {'foo': 'edited'}}
     request = patch if method == 'patch' else put
     r = request(url, payload, user=admin_user, expect=200)
     assert r.data['extra_data'] == {'foo': 'edited'}
+    assert getattr(node, related).count() == 1
 
 
 @pytest.mark.django_db
