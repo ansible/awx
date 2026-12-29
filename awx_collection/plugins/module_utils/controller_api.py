@@ -400,8 +400,10 @@ class ControllerAPIModule(ControllerModule):
         'success_nodes': 'workflow_job_template_nodes',
         'target_credential': 'credentials',
         'team': 'teams',
+        'teams': 'teams',
         'unified_job_template': 'unified_job_templates',
         'user': 'users',
+        'users': 'users',
         'webhook_credential': 'credentials',
         'workflow_job_template': 'workflow_job_templates',
     }

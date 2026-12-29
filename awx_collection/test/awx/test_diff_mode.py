@@ -246,6 +246,48 @@ def test_diff_survey_spec(run_diff, request, survey_spec, module_name):
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize('check_mode', [True, False])
+@pytest.mark.parametrize('state', ['present', 'absent'])
+def test_diff_role(run_diff, organization, inventory, check_mode, state):
+    """All grants are in the diff, also in check mode where the module exits on the first one."""
+    member, rando = (User.objects.create(username=name) for name in ('member', 'rando'))
+    for role in (organization.admin_role, inventory.admin_role):
+        role.members.add(member)
+        if state == 'absent':
+            role.members.add(rando)
+
+    module_args = dict(role='admin', users=['rando'], organizations=[organization.name], inventories=[inventory.name], state=state)
+    result = run_diff('role', check_mode=check_mode, **module_args)
+
+    without = {'users': ['member (id {0})'.format(member.id)]}
+    granted = {'users': without['users'] + ['rando (id {0})'.format(rando.id)]}
+    assert result['changed']
+    assert {diff['before_header'] for diff in result['diff']} == {
+        'admin role of organization {0}'.format(organization.name),
+        'admin role of inventory {0}'.format(inventory.name),
+    }
+    for diff in result['diff']:
+        assert diff['before'] == (without if state == 'present' else granted)
+        assert diff['after'] == (granted if state == 'present' else without)
+    for role in (organization.admin_role, inventory.admin_role):
+        assert role.members.filter(pk=rando.pk).exists() is ((state == 'present') is not check_mode)
+
+    if not check_mode:
+        result = run_diff('role', **module_args)
+        assert not result['changed']
+        assert 'diff' not in result
+
+
+@pytest.mark.django_db
+def test_diff_role_team(run_diff, inventory, team):
+    result = run_diff('role', role='use', team=team.name, inventory=inventory.name)
+
+    assert len(result['diff']) == 1
+    assert result['diff'][0]['before'] == {'teams': []}
+    assert result['diff'][0]['after'] == {'teams': ['{0} (id {1})'.format(team.name, team.id)]}
+
+
+@pytest.mark.django_db
 def test_diff_copy(run_diff, job_template):
     result = run_diff('job_template', name='the-copy', copy_from=job_template.name)
 
