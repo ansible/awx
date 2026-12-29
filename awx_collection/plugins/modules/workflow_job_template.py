@@ -966,6 +966,7 @@ def main():
             module.json_output['changed'] = True
             if existing_item and module.has_encrypted_values(existing_spec):
                 module._encrypted_changed_warning('survey_spec', existing_item, warning=True)
+            module.add_diff('survey_spec of {0}'.format(new_name if new_name else name), existing_spec or {}, new_spec)
             on_change = update_survey
 
     # If the state was present and we can let the module build or update the existing item, this will return on its own
