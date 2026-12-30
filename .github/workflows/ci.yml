@@ -249,7 +249,14 @@ jobs:
       # - inventory_import id: unit test whose mssql path performs DB access
       #   without the django_db mark.
       - name: Run the test suite against SQL Server
-        run: make mssql-test TESTS="$MSSQL_TEST_TARGETS"
+        # Test the image the build step just produced, resolved the same way
+        # awx_devel_image tags it (<repo>_devel:<COMPOSE_TAG>). The Makefile
+        # default (ghcr.io/ansible/awx_devel:devel) only matches in ansible/awx;
+        # elsewhere it pulls a second multi-GB image and exhausts the runner disk.
+        run: |
+          MSSQL_TEST_IMAGE="$(DEV_DOCKER_TAG_BASE="ghcr.io/${OWNER_LC}" make -s print-DEVEL_IMAGE_NAME)"
+          echo "Running the SQL Server suite in ${MSSQL_TEST_IMAGE}"
+          make mssql-test MSSQL_TEST_IMAGE="${MSSQL_TEST_IMAGE}" TESTS="$MSSQL_TEST_TARGETS"
         env:
           MSSQL_SA_PASSWORD: YourStrong!Passw0rd
           AWX_TEST_DB_PORT: '1433'
