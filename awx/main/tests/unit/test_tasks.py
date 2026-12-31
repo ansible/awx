@@ -367,6 +367,7 @@ class TestExtraVarSanitation(TestJobExecution):
     def test_vars_unsafe_by_default(self, job, private_data_dir, mock_me):
         job.created_by = User(pk=123, username='angry-spud')
         job.inventory = Inventory(pk=123, name='example-inv')
+        job.project.scm_revision = 'abc123'
 
         task = jobs.RunJob()
         task.build_extra_vars_file(job, private_data_dir)
