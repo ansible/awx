@@ -505,6 +505,11 @@ class JobTemplate(UnifiedJobTemplate, JobOptions, SurveyJobTemplateMixin, Custom
             if needed_errors:
                 errors_dict['resources_needed_to_start'] = needed_errors
 
+        inventory = prompted_data.get('inventory', self.inventory)
+        if inventory and inventory.kind == 'project':
+            error = inventory.project_inventory_error(self.project, prompted_data.get('job_slice_count', self.job_slice_count), self.use_fact_cache)
+            if error:
+                errors_dict['inventory'] = error
         return prompted_data, rejected_data, errors_dict
 
     @property
@@ -670,7 +675,7 @@ class Job(UnifiedJob, JobOptions, SurveyJobMixin, JobNotificationMixin, TaskMana
 
     def retry_qs(self, status):
         """
-        Returns Host queryset that will be used to produce the `limit`
+        Returns a queryset with a name field that will be used to produce the `limit`
         field in a retry on a subset of hosts
         """
         kwargs = {}
@@ -678,23 +683,26 @@ class Job(UnifiedJob, JobOptions, SurveyJobMixin, JobNotificationMixin, TaskMana
             pass
         elif status == 'failed':
             # Special case for parity with Ansible .retry files
-            kwargs['job_host_summaries__failed'] = True
+            kwargs['failed'] = True
         elif status in ['ok', 'changed', 'unreachable']:
             if status == 'unreachable':
                 status_field = 'dark'
             else:
                 status_field = status
-            kwargs['job_host_summaries__{}__gt'.format(status_field)] = 0
+            kwargs[f'{status_field}__gt'] = 0
         else:
             raise ParseError(_('{status_value} is not a valid status option.').format(status_value=status))
-        return self._get_hosts(**kwargs)
+        if self.inventory_id and self.inventory.kind == 'project':
+            # Branch-only hosts have a job summary and no shared Host row.
+            return self.job_host_summaries.filter(**kwargs).annotate(name=models.F('host_name'))
+        return self._get_hosts(**{f'job_host_summaries__{key}': value for key, value in kwargs.items()})
 
     def _get_task_impact(self):
         if self.launch_type == 'callback':
             count_hosts = 2
         else:
             # If for some reason we can't count the hosts then lets assume the impact as forks
-            if self.inventory is not None:
+            if self.inventory is not None and self.inventory.kind != 'project':
                 count_hosts = self.inventory.total_hosts
                 if self.job_slice_count > 1:
                     # Integer division intentional

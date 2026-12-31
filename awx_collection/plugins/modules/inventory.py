@@ -54,7 +54,15 @@ options:
     kind:
       description:
         - The kind field. Cannot be modified after created.
-      choices: ["", "smart", "constructed"]
+      choices: ["", "smart", "constructed", "project"]
+      type: str
+    inventory_project:
+      description:
+        - Git project providing the playbook and job-local inventory for C(kind=project).
+      type: str
+    project_inventory_path:
+      description:
+        - Relative path of the static INI or YAML inventory in that project.
       type: str
     host_filter:
       description:
@@ -145,7 +153,9 @@ def main():
         description=dict(),
         organization=dict(required=True),
         variables=dict(type='dict'),
-        kind=dict(choices=['', 'smart', 'constructed']),
+        kind=dict(choices=['', 'smart', 'constructed', 'project']),
+        inventory_project=dict(),
+        project_inventory_path=dict(),
         host_filter=dict(),
         instance_groups=dict(type="list", elements='str'),
         prevent_instance_group_fallback=dict(type='bool'),
@@ -197,6 +207,10 @@ def main():
         'kind': kind,
         'host_filter': host_filter,
     }
+    if module.params.get('inventory_project') is not None:
+        inventory_fields['inventory_project'] = module.resolve_name_to_id('projects', module.params['inventory_project'])
+    if module.params.get('project_inventory_path') is not None:
+        inventory_fields['project_inventory_path'] = module.params['project_inventory_path']
     if prevent_instance_group_fallback is not None:
         inventory_fields['prevent_instance_group_fallback'] = prevent_instance_group_fallback
     if description is not None:

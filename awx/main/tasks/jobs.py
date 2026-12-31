@@ -1243,6 +1243,16 @@ class RunJob(SourceControlMixin, BaseTask):
             private_data_files = {}
         # Set environment variables needed for inventory and job event
         # callbacks to work.
+        if job.inventory.kind == 'project':
+            env['ANSIBLE_INVENTORY_UNPARSED_FAILED'] = 'True'
+            env['ANSIBLE_INVENTORY_ANY_UNPARSED_IS_FAILED'] = 'True'
+            # An extensionless hosts file can be either static format. Keep
+            # explicit YAML/JSON strict so invalid YAML cannot become INI hosts.
+            suffix = Path(job.inventory.project_inventory_path).suffix.lower()
+            if suffix in ('.yml', '.yaml', '.json'):
+                env['ANSIBLE_INVENTORY_ENABLED'] = 'yaml'
+            else:
+                env['ANSIBLE_INVENTORY_ENABLED'] = 'ini' if suffix else 'yaml,ini'
         env['JOB_ID'] = str(job.pk)
         env['INVENTORY_ID'] = str(job.inventory.pk)
         if job.project:
@@ -1446,6 +1456,17 @@ class RunJob(SourceControlMixin, BaseTask):
             self.update_model(job.pk, status='error', job_explanation=error)
             raise RuntimeError(error)
 
+        if job.inventory.kind == 'project':
+            error = job.inventory.project_inventory_error(job.project, job.job_slice_count, job.use_fact_cache)
+            if error:
+                raise RuntimeError(error)
+            if job.scm_branch and job.scm_branch != job.project.scm_branch and not job.project.allow_override:
+                raise RuntimeError(_('The project does not allow branch overrides.'))
+            from awx.main.utils import get_licenser
+
+            if get_licenser().validate().get('license_type') != 'open':
+                raise RuntimeError(_('Project inventories require an open-source AWX installation.'))
+
         if job.inventory.kind == 'smart':
             # cache smart inventory memberships so that the host_filter query is not
             # ran inside of the event saving code
@@ -1458,6 +1479,34 @@ class RunJob(SourceControlMixin, BaseTask):
             self.hosts_with_facts_cached = start_fact_cache(
                 job.get_hosts_for_fact_cache(), artifacts_dir=os.path.join(private_data_dir, 'artifacts', str(job.id)), inventory_id=job.inventory_id
             )
+
+    def build_inventory(self, job, private_data_dir):
+        if job.inventory.kind != 'project':
+            return super().build_inventory(job, private_data_dir)
+        if job.inventory.inventory_project_id != job.project_id:
+            raise RuntimeError(_('The project inventory binding changed before dispatch.'))
+        project_dir = Path(private_data_dir, 'project')
+        path = (project_dir / job.inventory.project_inventory_path).resolve()
+        if not path.is_relative_to(project_dir.resolve()) or not path.is_file():
+            raise RuntimeError(_('Inventory file is missing or outside the job project checkout.'))
+        # Runner transports the private project directory with the playbook. Its
+        # isolated work directory and inventory belong to this execution only.
+        dest = Path(private_data_dir, 'inventory')
+        target = dest / ('hosts.yml' if job.inventory.project_inventory_path.lower().endswith(('.yml', '.yaml', '.json')) else 'hosts')
+        shutil.copyfile(path, target)
+        for directory in ('host_vars', 'group_vars'):
+            variables = path.parent / directory
+            if variables.exists() or variables.is_symlink():
+                self.copy_inventory_variables(variables, dest / directory)
+        return str(target)
+
+    @staticmethod
+    def copy_inventory_variables(source, destination):
+        # The checkout is private to the job. Refuse links before copying so
+        # inventory content cannot select files outside that checkout.
+        if source.is_symlink() or not source.is_dir() or any(item.is_symlink() for item in source.rglob('*')):
+            raise RuntimeError(_('Project inventory variable directories must contain regular files and directories.'))
+        shutil.copytree(source, destination)
 
     def build_project_dir(self, job, private_data_dir):
         self.sync_and_copy(job.project, private_data_dir, scm_branch=job.scm_branch)

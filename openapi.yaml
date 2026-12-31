@@ -25117,19 +25117,32 @@ components:
         kind:
           enum:
           - ''
+          - project
           - smart
           - constructed
           - null
           type: string
-          x-spec-enum-id: 2ff9e8df76c2ad0e
+          x-spec-enum-id: 3db5c01b5e319a4d
           readOnly: true
           nullable: true
           description: |-
             Kind of inventory being represented.
 
             * `` - Hosts have a direct link to this inventory.
+            * `project` - Read an inventory file from the job project checkout.
             * `smart` - Hosts for inventory generated using the host_filter property.
             * `constructed` - Parse list of source inventories with the constructed inventory plugin.
+        inventory_project:
+          type: integer
+          nullable: true
+          description: Git project providing the playbook and inventory for a project
+            inventory.
+        project_inventory_path:
+          type: string
+          nullable: true
+          default: ''
+          description: Inventory file relative to the root of the job project checkout.
+          maxLength: 1024
         variables:
           type: string
           nullable: true
@@ -25232,6 +25245,17 @@ components:
           type: integer
           nullable: true
           description: Organization containing this inventory.
+        inventory_project:
+          type: integer
+          nullable: true
+          description: Git project providing the playbook and inventory for a project
+            inventory.
+        project_inventory_path:
+          type: string
+          nullable: true
+          default: ''
+          description: Inventory file relative to the root of the job project checkout.
+          maxLength: 1024
         variables:
           type: string
           nullable: true
@@ -26745,19 +26769,32 @@ components:
         kind:
           enum:
           - ''
+          - project
           - smart
           - constructed
           - null
           type: string
-          x-spec-enum-id: 2ff9e8df76c2ad0e
+          x-spec-enum-id: 3db5c01b5e319a4d
           nullable: true
           default: ''
           description: |-
             Kind of inventory being represented.
 
             * `` - Hosts have a direct link to this inventory.
+            * `project` - Read an inventory file from the job project checkout.
             * `smart` - Hosts for inventory generated using the host_filter property.
             * `constructed` - Parse list of source inventories with the constructed inventory plugin.
+        inventory_project:
+          type: integer
+          nullable: true
+          description: Git project providing the playbook and inventory for a project
+            inventory.
+        project_inventory_path:
+          type: string
+          nullable: true
+          default: ''
+          description: Inventory file relative to the root of the job project checkout.
+          maxLength: 1024
         host_filter:
           type: string
           nullable: true
@@ -26846,19 +26883,32 @@ components:
         kind:
           enum:
           - ''
+          - project
           - smart
           - constructed
           - null
           type: string
-          x-spec-enum-id: 2ff9e8df76c2ad0e
+          x-spec-enum-id: 3db5c01b5e319a4d
           nullable: true
           default: ''
           description: |-
             Kind of inventory being represented.
 
             * `` - Hosts have a direct link to this inventory.
+            * `project` - Read an inventory file from the job project checkout.
             * `smart` - Hosts for inventory generated using the host_filter property.
             * `constructed` - Parse list of source inventories with the constructed inventory plugin.
+        inventory_project:
+          type: integer
+          nullable: true
+          description: Git project providing the playbook and inventory for a project
+            inventory.
+        project_inventory_path:
+          type: string
+          nullable: true
+          default: ''
+          description: Inventory file relative to the root of the job project checkout.
+          maxLength: 1024
         host_filter:
           type: string
           nullable: true
@@ -31657,6 +31707,17 @@ components:
           type: integer
           nullable: true
           description: Organization containing this inventory.
+        inventory_project:
+          type: integer
+          nullable: true
+          description: Git project providing the playbook and inventory for a project
+            inventory.
+        project_inventory_path:
+          type: string
+          nullable: true
+          default: ''
+          description: Inventory file relative to the root of the job project checkout.
+          maxLength: 1024
         variables:
           type: string
           nullable: true
@@ -32046,19 +32107,32 @@ components:
         kind:
           enum:
           - ''
+          - project
           - smart
           - constructed
           - null
           type: string
-          x-spec-enum-id: 2ff9e8df76c2ad0e
+          x-spec-enum-id: 3db5c01b5e319a4d
           nullable: true
           default: ''
           description: |-
             Kind of inventory being represented.
 
             * `` - Hosts have a direct link to this inventory.
+            * `project` - Read an inventory file from the job project checkout.
             * `smart` - Hosts for inventory generated using the host_filter property.
             * `constructed` - Parse list of source inventories with the constructed inventory plugin.
+        inventory_project:
+          type: integer
+          nullable: true
+          description: Git project providing the playbook and inventory for a project
+            inventory.
+        project_inventory_path:
+          type: string
+          nullable: true
+          default: ''
+          description: Inventory file relative to the root of the job project checkout.
+          maxLength: 1024
         host_filter:
           type: string
           nullable: true

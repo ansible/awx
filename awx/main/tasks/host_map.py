@@ -41,6 +41,8 @@ def read_host_map(job):
     if not carries_host_ids(job) or not job.inventory_id:
         return {}
     try:
+        if job.inventory.kind == 'project':
+            return {}
         return host_map_from(job.inventory.get_script_data(**script_params(job)))
     except Exception:
         logger.warning('Could not populate host map for job %s; host_id will be unset on replayed events', job.id, exc_info=True)
