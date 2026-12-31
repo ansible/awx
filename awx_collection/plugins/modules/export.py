@@ -174,18 +174,22 @@ def main():
     logger.addHandler(ch)
     log_contents = ''
 
-    # Run the export process
+    # Run the export process. exit_json() and fail_json() raise SystemExit, which
+    # is not an Exception, so finally still runs after them. Keep those calls
+    # out of this block so a logged error cannot write a second JSON result.
     try:
         module.json_output['assets'] = module.get_api_v2_object().export_assets(**export_args)
-        module.exit_json(**module.json_output)
     except Exception as e:
         module.fail_json(msg="Failed to export assets {0}".format(e))
     finally:
-        # Finally, consume the logs in case there were any errors and die if there were
+        # Consume the logs in case there were any errors and die if there were
         log_contents = log_capture_string.getvalue()
         log_capture_string.close()
-        if log_contents != '':
-            module.fail_json(msg=log_contents)
+
+    if log_contents != '':
+        module.fail_json(msg=log_contents)
+
+    module.exit_json(**module.json_output)
 
 
 if __name__ == '__main__':
