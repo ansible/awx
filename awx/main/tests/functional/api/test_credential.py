@@ -5,7 +5,7 @@ import pytest
 
 from django.utils.encoding import smart_str
 
-from awx.main.models import AdHocCommand, Credential, CredentialType, Job, JobTemplate, InventorySource, Project, WorkflowJobNode
+from awx.main.models import AdHocCommand, Credential, CredentialType, Job, JobTemplate, InventorySource, Project, Role, Team, WorkflowJobNode
 from awx.main.utils import decrypt_field
 from awx.api.versioning import reverse
 
@@ -149,6 +149,40 @@ def test_create_team_credential(post, get, team, organization, org_admin, team_m
 
     # Assure that credential's organization is implictly set to team's org
     assert response.data['results'][0]['summary_fields']['organization']['id'] == team.organization.id
+
+@pytest.mark.django_db
+def test_get_credential_after_owning_team_row_removed(post, get, team, org_admin, admin, credentialtype_ssh):
+    params = {
+        'credential_type': 1,
+        'inputs': {'username': 'someusername'},
+        'team': team.id,
+        'name': 'Some name',
+    }
+    created = post(reverse('api:credential_list'), params, org_admin)
+    assert created.status_code == 201
+    credential = Credential.objects.get(pk=created.data['id'])
+
+    owner_role_id = team.admin_role_id
+    assert owner_role_id in credential.admin_role.parents.values_list('id', flat=True)
+
+    # Deleting the team removes the team row and leaves its owner role behind.
+    # That dangling parent used to make the credential API return HTTP 500.
+    team.delete()
+
+    owner_role = Role.objects.get(pk=owner_role_id)
+    assert owner_role.object_id is not None
+    assert owner_role.content_object is None
+
+    listed = get(reverse('api:credential_list'), admin)
+    assert listed.status_code == 200
+    assert listed.data['count'] == 1
+
+    detail = get(reverse('api:credential_detail', kwargs={'pk': credential.pk}), admin)
+    assert detail.status_code == 200
+    assert detail.data['id'] == credential.pk
+    owner_ids = [owner['id'] for owner in detail.data['summary_fields']['owners']]
+    assert owner_role.object_id not in owner_ids
+
 
 
 @pytest.mark.django_db

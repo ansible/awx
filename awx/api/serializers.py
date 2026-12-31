@@ -3242,7 +3242,7 @@ class CredentialSerializer(CleanTextMixin, BaseSerializer):
             )
         )
 
-        parents = [role for role in obj.admin_role.parents.all() if role.object_id is not None]
+        parents = [role for role in obj.admin_role.parents.all() if role.object_id is not None and role.content_object is not None]
         if parents:
             res.update({parents[0].content_type.name: parents[0].content_object.get_absolute_url(self.context.get('request'))})
         elif len(obj.admin_role.members.all()) > 0:
@@ -3266,7 +3266,7 @@ class CredentialSerializer(CleanTextMixin, BaseSerializer):
                 }
             )
 
-        for parent in [role for role in obj.admin_role.parents.all() if role.object_id is not None]:
+        for parent in [role for role in obj.admin_role.parents.all() if role.object_id is not None and role.content_object is not None]:
             summary_dict['owners'].append(
                 {
                     'id': parent.content_object.pk,
