@@ -38,6 +38,23 @@ def test_org_child_add_permission(setup_managed_roles):
     # special case for JobTemplate, anyone can create one with use permission to project/inventory
     assert not DABPermission.objects.filter(codename='add_jobtemplate').exists()
 
+@pytest.mark.django_db
+def test_org_child_admin_roles_exclude_member_organization(setup_managed_roles):
+    """Specialized Organization *Admin roles must not include member_organization."""
+    for model_name in (
+        'Project',
+        'Credential',
+        'Inventory',
+        'JobTemplate',
+        'NotificationTemplate',
+        'WorkflowJobTemplate',
+        'ExecutionEnvironment',
+    ):
+        rd = RoleDefinition.objects.get(name=f'Organization {model_name} Admin')
+        codenames = set(rd.permissions.values_list('codename', flat=True))
+        assert 'member_organization' not in codenames, f'{rd.name} still has member_organization'
+
+
 
 @pytest.mark.django_db
 @pytest.mark.parametrize('resource_name', ['Team', 'Organization'])
