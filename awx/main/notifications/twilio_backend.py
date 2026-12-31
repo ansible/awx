@@ -37,9 +37,10 @@ class TwilioBackend(AWXBaseEmailBackend, CustomNotificationBase):
             if not self.fail_silently:
                 raise
             logger.error(smart_str(_("Exception connecting to Twilio: {}").format(e)))
+            return sent_messages
 
         for m in messages:
-            failed = False
+            last_error = None
             for dest in m.to:
                 try:
                     logger.debug(smart_str(_("FROM: {} / TO: {}").format(m.from_email, dest)))
@@ -47,7 +48,7 @@ class TwilioBackend(AWXBaseEmailBackend, CustomNotificationBase):
                     sent_messages += 1
                 except Exception as e:
                     logger.error(smart_str(_("Exception sending messages: {}").format(e)))
-                    failed = True
-            if not self.fail_silently and failed:
-                raise
+                    last_error = e
+            if not self.fail_silently and last_error is not None:
+                raise last_error
         return sent_messages
