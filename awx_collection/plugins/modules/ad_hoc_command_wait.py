@@ -70,7 +70,12 @@ started:
     type: str
     sample: "2017-03-01T17:03:53.200234Z"
 finished:
-    description: timestamp of when the command finished running
+    description: Whether the command has finished running (boolean; ansible-core reserved async key).
+    returned: success
+    type: bool
+    sample: true
+finished_at:
+    description: Timestamp of when the command finished running, or null if it has not finished.
     returned: success
     type: str
     sample: "2017-03-01T17:04:04.078782Z"

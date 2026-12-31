@@ -1216,8 +1216,14 @@ class ControllerAPIModule(ControllerModule):
         return result
 
     def wait_output(self, response):
-        for k in ('id', 'status', 'elapsed', 'started', 'finished'):
-            self.json_output[k] = response['json'].get(k)
+        # ansible-core reserves result key "finished" as a bool (async contract).
+        # Keep the Controller ISO timestamp under finished_at (AAP-106266).
+        data = response['json']
+        for k in ('id', 'status', 'elapsed', 'started'):
+            self.json_output[k] = data.get(k)
+        finished_at = data.get('finished')
+        self.json_output['finished'] = bool(finished_at)
+        self.json_output['finished_at'] = finished_at
 
     def wait_on_workflow_node_url(self, url, object_name, object_type, timeout=30, interval=2, **kwargs):
         # Grab our start time to compare against for the timeout
