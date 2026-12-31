@@ -33725,10 +33725,6 @@ components:
           type: string
           nullable: true
           default: ''
-        execution_environment:
-          type: integer
-          nullable: true
-          description: The container image to be used for execution.
         timeout:
           type: integer
           maximum: 9223372036854775807
@@ -39512,10 +39508,6 @@ components:
             * `updating` - Updating
           x-spec-enum-id: b387d72f4f16647d
           readOnly: true
-        execution_environment:
-          type: integer
-          nullable: true
-          description: The container image to be used for execution.
         timeout:
           type: integer
           maximum: 9223372036854775807
@@ -39538,10 +39530,6 @@ components:
           type: string
           nullable: true
           default: ''
-        execution_environment:
-          type: integer
-          nullable: true
-          description: The container image to be used for execution.
         timeout:
           type: integer
           maximum: 9223372036854775807
