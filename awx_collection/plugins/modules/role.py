@@ -295,6 +295,7 @@ def main():
 
     # build association agenda
     associations = {}
+    descriptions = {}
     for actor_type, actors in actor_data.items():
         for key, value in resource_data.items():
             for resource in value:
@@ -307,23 +308,41 @@ def main():
                 role_data = resource_roles[role_field]
                 endpoint = '/roles/{0}/{1}/'.format(role_data['id'], actor_type)
                 associations.setdefault(endpoint, [])
+                descriptions[endpoint] = '{0} role of {1} {2}'.format(role_type, resource['type'], module.get_item_name(resource, allow_unknown=True))
                 for actor in actors:
                     associations[endpoint].append(actor['id'])
 
-    # perform associations
+    # find out what has to change, check mode exits on the first change so the diff has to be complete before that
+    changes = {}
     for association_endpoint, new_association_list in associations.items():
+        actor_type = association_endpoint.strip('/').split('/')[-1]
         response = module.get_all_endpoint(association_endpoint)
-        existing_associated_ids = [association['id'] for association in response['json']['results']]
+        existing_associated_ids = set()
+        for association in response['json']['results']:
+            module._remember_name(actor_type, association)
+            existing_associated_ids.add(association['id'])
 
         if state == 'present':
-            for an_id in list(set(new_association_list) - set(existing_associated_ids)):
+            changes[association_endpoint] = set(new_association_list) - existing_associated_ids
+        else:
+            changes[association_endpoint] = set(new_association_list) & existing_associated_ids
+        module.add_diff(
+            descriptions[association_endpoint],
+            {actor_type: sorted(existing_associated_ids)},
+            {actor_type: sorted(existing_associated_ids ^ changes[association_endpoint])},
+        )
+
+    # perform associations
+    for association_endpoint, changed_ids in changes.items():
+        if state == 'present':
+            for an_id in changed_ids:
                 response = module.post_endpoint(association_endpoint, **{'data': {'id': int(an_id)}})
                 if response['status_code'] == 204:
                     module.json_output['changed'] = True
                 else:
                     module.fail_json(msg="Failed to grant role. {0}".format(response['json'].get('detail', response['json'].get('msg', 'unknown'))))
         else:
-            for an_id in list(set(existing_associated_ids) & set(new_association_list)):
+            for an_id in changed_ids:
                 response = module.post_endpoint(association_endpoint, **{'data': {'id': int(an_id), 'disassociate': True}})
                 if response['status_code'] == 204:
                     module.json_output['changed'] = True

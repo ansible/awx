@@ -65,6 +65,7 @@ Notable releases of the `awx.awx` collection:
  - 21.11.0 "tower" modules deprecated and symlinks removed.
  - 25.0.0 "token" and "application" modules have been removed as oauth is no longer supported, use basic auth instead
  - X.X.X added support of named URLs to all modules. Anywhere that previously accepted name or id can also support named URLs
+ - X.X.X added support of diff mode (`--diff`) to the modules that create, update or delete objects and to the `role` module. Related objects are shown by name and id
  - 0.0.1-devel is the version you should see if installing from source, which is intended for development and expected to be unstable.
 
 The following notes are changes that may require changes to playbooks:

@@ -367,9 +367,51 @@ class ControllerAPIModule(ControllerModule):
     session = None
     IDENTITY_FIELDS = {'users': 'username', 'workflow_job_template_nodes': 'identifier', 'instances': 'hostname'}
     ENCRYPTED_STRING = "$encrypted$"
+    # Same text Ansible uses when it censors the value of a no_log parameter
+    HIDDEN_STRING = "VALUE_SPECIFIED_IN_NO_LOG_PARAMETER"
+    # Fields of type password in the notification_configuration of any notification type
+    NOTIFICATION_SECRETS = ('account_token', 'aws_secret_access_key', 'aws_session_token', 'grafana_key', 'password', 'token')
+    # Endpoints of the fields and associations that hold ids, used to show names in a diff
+    RELATED_ENDPOINTS = {
+        'always_nodes': 'workflow_job_template_nodes',
+        'children': 'groups',
+        'credential': 'credentials',
+        'credential_type': 'credential_types',
+        'credentials': 'credentials',
+        'default_environment': 'execution_environments',
+        'execution_environment': 'execution_environments',
+        'failure_nodes': 'workflow_job_template_nodes',
+        'galaxy_credentials': 'credentials',
+        'hosts': 'hosts',
+        'input_inventories': 'inventories',
+        'instance_groups': 'instance_groups',
+        'inventory': 'inventories',
+        'labels': 'labels',
+        'notification_templates_approvals': 'notification_templates',
+        'notification_templates_error': 'notification_templates',
+        'notification_templates_started': 'notification_templates',
+        'notification_templates_success': 'notification_templates',
+        'organization': 'organizations',
+        'project': 'projects',
+        'role_definition': 'role_definitions',
+        'signature_validation_credential': 'credentials',
+        'source_credential': 'credentials',
+        'source_project': 'projects',
+        'success_nodes': 'workflow_job_template_nodes',
+        'target_credential': 'credentials',
+        'team': 'teams',
+        'teams': 'teams',
+        'unified_job_template': 'unified_job_templates',
+        'user': 'users',
+        'users': 'users',
+        'webhook_credential': 'credentials',
+        'workflow_job_template': 'workflow_job_templates',
+    }
 
     def __init__(self, argument_spec, direct_params=None, error_callback=None, warn_callback=None, **kwargs):
         kwargs['supports_check_mode'] = True
+        # Names of the objects seen so far by endpoint and id
+        self.known_names = {}
 
         super().__init__(argument_spec=argument_spec, direct_params=direct_params, error_callback=error_callback, warn_callback=warn_callback, **kwargs)
         self.session = Request(cookies=CookieJar(), timeout=self.request_timeout, validate_certs=self.verify_ssl)
@@ -509,6 +551,7 @@ class ControllerAPIModule(ControllerModule):
                 # Since we did a name or ID search and got > 1 return something if the id matches
                 for asset in response['json']['results']:
                     if str(asset['id']) == name_or_id:
+                        self._remember_name(endpoint, asset)
                         return asset
             # We got > 1 and either didn't find something by ID (which means multiple names)
             # Or we weren't running with a or search and just got back too many to begin with.
@@ -518,6 +561,7 @@ class ControllerAPIModule(ControllerModule):
             self.json_output['id'] = response['json']['results'][0]['id']
             self.exit_json(**self.json_output)
 
+        self._remember_name(endpoint, response['json']['results'][0])
         return response['json']['results'][0]
 
     def fail_wanted_one(self, response, endpoint, query_params):
@@ -821,6 +865,93 @@ class ControllerAPIModule(ControllerModule):
 
         self.authenticated = True
 
+    @staticmethod
+    def _hide_secrets(item, placeholder):
+        """Return a copy of item that is safe to show in a diff.
+        This covers secrets nested in parameters which are not marked as no_log,
+        values of no_log parameters are censored by Ansible itself.
+        """
+        item = dict(item)
+
+        def hide(value):
+            return placeholder if value and value != ControllerAPIModule.ENCRYPTED_STRING else value
+
+        if 'host_config_key' in item:
+            item['host_config_key'] = hide(item['host_config_key'])
+        if isinstance(item.get('notification_configuration'), dict):
+            item['notification_configuration'] = {
+                key: hide(value) if key in ControllerAPIModule.NOTIFICATION_SECRETS else value for key, value in item['notification_configuration'].items()
+            }
+        # The questions of a survey
+        if isinstance(item.get('spec'), list):
+            item['spec'] = [
+                dict(question, default=hide(question['default']))
+                if isinstance(question, dict) and question.get('type') == 'password' and 'default' in question
+                else question
+                for question in item['spec']
+            ]
+        return item
+
+    def _remember_name(self, endpoint, item):
+        name = self.get_item_name(item, allow_unknown=True)
+        if 'id' in item and name != 'unknown':
+            self.known_names[(endpoint, item['id'])] = name
+
+    def _remember_related_names(self, item):
+        """The API returns the names of related objects in the summary_fields"""
+        for field, related_item in item.get('summary_fields', {}).items():
+            if field in self.RELATED_ENDPOINTS and isinstance(related_item, dict):
+                self._remember_name(self.RELATED_ENDPOINTS[field], related_item)
+
+    def _show_names(self, item):
+        """Return a copy of item with the names of related objects next to their ids, if the name is known"""
+
+        def show(endpoint, value):
+            if isinstance(value, list):
+                return [show(endpoint, entry) for entry in value]
+            if isinstance(value, int) and (endpoint, value) in self.known_names:
+                return '{0} (id {1})'.format(self.known_names[(endpoint, value)], value)
+            return value
+
+        return {field: show(self.RELATED_ENDPOINTS[field], value) if field in self.RELATED_ENDPOINTS else value for field, value in item.items()}
+
+    def add_diff(self, header, before, after):
+        """Record a change for diff mode, a module can change more than one object so this is a list"""
+        if not self._diff or before == after:
+            return
+        self.json_output.setdefault('diff', []).append(
+            {
+                'before_header': header,
+                'after_header': header,
+                'before': self._hide_secrets(self._show_names(before), self.ENCRYPTED_STRING),
+                'after': self._hide_secrets(self._show_names(after), self.HIDDEN_STRING),
+            }
+        )
+
+    def _get_association_changes(self, item_url, associations):
+        """Return the current and the desired ids of all associations that are going to change.
+        item_url is None if the item does not exist yet.
+        """
+        before = {}
+        after = {}
+        for association_type, new_ids in (associations or {}).items():
+            if new_ids is None:
+                continue
+            old_ids = []
+            if item_url:
+                response = self.get_all_endpoint('{0}{1}/'.format(item_url, association_type))
+                for association in response['json']['results']:
+                    if association_type in self.RELATED_ENDPOINTS:
+                        self._remember_name(self.RELATED_ENDPOINTS[association_type], association)
+                    old_ids.append(association['id'])
+            if association_type not in self.ordered_associations:
+                old_ids = sorted(set(old_ids))
+                new_ids = sorted(set(new_ids))
+            if old_ids != new_ids:
+                before[association_type] = old_ids
+                after[association_type] = new_ids
+        return before, after
+
     def delete_if_needed(self, existing_item, item_type=None, on_delete=None, auto_exit=True):
         # This will exit from the module on its own.
         # If the method successfully deletes an item and on_delete param is defined,
@@ -839,6 +970,13 @@ class ControllerAPIModule(ControllerModule):
                 item_name = self.get_item_name(existing_item, allow_unknown=True)
             except KeyError as ke:
                 self.fail_json(msg="Unable to process delete of item due to missing data {0}".format(ke))
+
+            self._remember_related_names(existing_item)
+            self.add_diff(
+                '{0} {1}'.format(item_type, item_name),
+                {field: value for field, value in existing_item.items() if field not in ('related', 'summary_fields')},
+                {},
+            )
 
             response = self.delete_endpoint(item_url)
 
@@ -937,6 +1075,8 @@ class ControllerAPIModule(ControllerModule):
             else:
                 self.fail_json(msg="Error accessing {0} {1} error: {2} ".format(item_type, copy_from_name_or_id, copy_get_check))
 
+        self.add_diff('{0} {1}'.format(item_type, new_item_name), {}, {'name': new_item_name, 'copy_from': copy_from_name_or_id})
+
         response = self.post_endpoint(copy_from_lookup['related']['copy'], **{'data': {'name': new_item_name}})
 
         if response['status_code'] in [201]:
@@ -978,6 +1118,11 @@ class ControllerAPIModule(ControllerModule):
             # We have to rely on item_type being passed in since we don't have an existing item that declares its type
             # We will pull the item_name out from the new_item, if it exists
             item_name = self.get_item_name(new_item, allow_unknown=True)
+
+            if self._diff:
+                # In check mode the module exits on the first request that would change something, so add everything up front
+                new_associations = self._get_association_changes(None, associations)[1]
+                self.add_diff('{0} {1}'.format(item_type, item_name), {}, dict(new_item, **new_associations))
 
             response = self.post_endpoint(endpoint, **{'data': new_item})
 
@@ -1112,6 +1257,19 @@ class ControllerAPIModule(ControllerModule):
 
             # If we decided the item needs to be updated, update it
             self.json_output['id'] = item_id
+
+            if self._diff:
+                # In check mode the module exits on the first request that would change something, so add everything up front
+                self._remember_related_names(existing_item)
+                before, after = self._get_association_changes(item_url, associations)
+                for field in new_item:
+                    if self.objects_could_be_different(existing_item, new_item, field_set=[field]):
+                        after[field] = new_item[field]
+                        # Write-only fields, like the password of a user, may not be returned by the API
+                        if field in existing_item:
+                            before[field] = existing_item[field]
+                self.add_diff('{0} {1}'.format(item_type, item_name), before, after)
+
             if needs_patch:
                 response = self.patch_endpoint(item_url, **{'data': new_item})
                 if response['status_code'] == 200:
