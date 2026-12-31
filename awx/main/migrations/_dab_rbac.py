@@ -162,6 +162,22 @@ def model_class(ct, apps):
         return None
 
 
+def get_object_for_role(role, apps):
+    """
+    Return the object a legacy Role points to, or None when the content
+    type is unknown or the object has been deleted.
+    """
+    if role.content_type_id is None or role.object_id is None:
+        return None
+    object_cls = model_class(role.content_type, apps)
+    if object_cls is None:
+        return None
+    try:
+        return object_cls.objects.get(pk=role.object_id)
+    except object_cls.DoesNotExist:
+        return None
+
+
 def migrate_to_new_rbac(apps, schema_editor):
     """
     This method moves the assigned permissions from the old rbac.py models
@@ -200,6 +216,11 @@ def migrate_to_new_rbac(apps, schema_editor):
         team_roles = []
         for parent in role.parents.all():
             if parent.id not in json.loads(role.implicit_parents):
+                if get_object_for_role(parent, apps) is None:
+                    logger.warning(
+                        f'Skipping parent role {parent.id} of role {role.id} for content type {parent.content_type_id} object {parent.object_id} because its object no longer exists'
+                    )
+                    continue
                 team_roles.append(parent)
 
         # we will not create any roles that do not have any users or teams
@@ -208,8 +229,12 @@ def migrate_to_new_rbac(apps, schema_editor):
             continue
 
         # get a list of permissions that the old role would grant
-        object_cls = apps.get_model(f'main.{role.content_type.model}')
-        object = object_cls.objects.get(pk=role.object_id)  # WORKAROUND, role.content_object does not work in migrations
+        object = get_object_for_role(role, apps)
+        if object is None:
+            logger.warning(
+                f'Skipping role {role.id} for {role.content_type.model if role.content_type else role.content_type_id}-{role.object_id} because its object no longer exists'
+            )
+            continue
         f = object._meta.get_field(role.role_field)  # should be ImplicitRoleField
         perm_list = get_permissions_for_role(f, children, apps)
 
