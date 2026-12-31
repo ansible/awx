@@ -15,6 +15,7 @@ logger = logging.getLogger('awx.main.scheduler.dependency_graph')
 class DependencyGraph(object):
     PROJECT_UPDATES = 'project_updates'
     INVENTORY_UPDATES = 'inventory_updates'
+    ADHOC_COMMANDS = 'adhoc_commands'
 
     JOB_TEMPLATE_JOBS = 'job_template_jobs'
 
@@ -34,6 +35,7 @@ class DependencyGraph(object):
         # INVENTORY_UPDATES, instead of having to check for both entries in
         # INVENTORY_SOURCE_UPDATES.
         self.data[self.INVENTORY_UPDATES] = {}
+        self.data[self.ADHOC_COMMANDS] = {}
         self.data[self.INVENTORY_SOURCE_UPDATES] = {}
         self.data[self.JOB_TEMPLATE_JOBS] = {}
         self.data[self.SYSTEM_JOB] = {}
@@ -61,10 +63,10 @@ class DependencyGraph(object):
         self.mark_if_no_key(self.PROJECT_UPDATES, job.project_id, job)
 
     def mark_inventory_update(self, job):
-        if type(job) is AdHocCommand:
-            self.mark_if_no_key(self.INVENTORY_UPDATES, job.inventory_id, job)
-        else:
-            self.mark_if_no_key(self.INVENTORY_UPDATES, job.inventory_source.inventory_id, job)
+        self.mark_if_no_key(self.INVENTORY_UPDATES, job.inventory_source.inventory_id, job)
+
+    def mark_adhoccommand(self, job):
+        self.mark_if_no_key(self.ADHOC_COMMANDS, job.inventory_id, job)
 
     def mark_inventory_source_update(self, job):
         self.mark_if_no_key(self.INVENTORY_SOURCE_UPDATES, job.inventory_source_id, job)
@@ -108,7 +110,9 @@ class DependencyGraph(object):
         return self.get_item(self.SYSTEM_JOB, 'system_job')
 
     def ad_hoc_command_blocked_by(self, job):
-        return self.get_item(self.INVENTORY_UPDATES, job.inventory_id)
+        inventory_block = self.get_item(self.INVENTORY_UPDATES, job.inventory_id)
+        adhoc_block = self.get_item(self.ADHOC_COMMANDS, job.inventory_id)
+        return inventory_block or adhoc_block
 
     def task_blocked_by(self, job):
         if type(job) is ProjectUpdate:
@@ -137,7 +141,7 @@ class DependencyGraph(object):
         elif type(job) is SystemJob:
             self.mark_system_job(job)
         elif type(job) is AdHocCommand:
-            self.mark_inventory_update(job)
+            self.mark_adhoccommand(job)
 
     def add_jobs(self, jobs):
         for j in jobs:

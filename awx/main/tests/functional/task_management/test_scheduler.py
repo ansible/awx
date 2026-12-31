@@ -595,6 +595,21 @@ def test_job_not_blocking_inventory_update(controlplane_instance_group, job_temp
 
 
 @pytest.mark.django_db
+def test_adhoc_command_not_blocking_job(controlplane_instance_group, job_template_factory, ad_hoc_command_factory):
+    instance = controlplane_instance_group.instances.all()[0]
+    objects = job_template_factory('jt', organization='org1', project='proj', inventory='inv', credential='cred')
+    adhoc = ad_hoc_command_factory(inventory=objects.inventory)
+    adhoc.instance_group = controlplane_instance_group
+    adhoc.status = "running"
+    adhoc.save()
+    job = create_job(objects.job_template)
+
+    with mock.patch("awx.main.scheduler.TaskManager.start_task"):
+        TaskManager().schedule()
+        TaskManager.start_task.assert_called_once_with(job, controlplane_instance_group, instance)
+
+
+@pytest.mark.django_db
 def test_generate_dependencies_only_once(job_template_factory):
     objects = job_template_factory('jt', organization='org1')
 
