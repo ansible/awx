@@ -124,6 +124,8 @@ def main():
     all_subscriptions = module.post_endpoint('config/subscriptions', data=post_data)['json']
     json_output['subscriptions'] = []
     for subscription in all_subscriptions:
+        if not isinstance(subscription, dict):
+            continue
         add = True
         for key in module.params.get('filters').keys():
             if subscription.get(key, None) and module.params.get('filters')[key] not in subscription.get(key):
