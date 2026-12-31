@@ -64,6 +64,25 @@ def test_pagination_cap_page_size(get, admin, inventory):
         assert jdata['next'] == host_list_url({'page': '3', 'page_size': '5'})
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize('page_size', ['abc', '', '1.5'])
+def test_pagination_invalid_page_size(get, admin, group, page_size):
+    for i in range(3):
+        group('group-{}'.format(i))
+
+    def group_list_url(params):
+        return reverse('api:group_list') + '?' + urlencode(params)
+
+    # An invalid page_size falls back to the default page size instead of raising a 500
+    # while the next and previous links are built.
+    with patch('awx.api.pagination.Pagination.page_size', 1):
+        resp = get(group_list_url({'page': '2', 'page_size': page_size}), user=admin, expect=200)
+
+    assert len(resp.data['results']) == 1
+    assert resp.data['previous'] == group_list_url({'page': '1', 'page_size': page_size})
+    assert resp.data['next'] == group_list_url({'page': '3', 'page_size': page_size})
+
+
 class TestUnifiedJobEventPagination:
     @pytest.fixture
     def ad_hoc_command(self, ad_hoc_command_factory):

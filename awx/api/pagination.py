@@ -106,7 +106,12 @@ class Pagination(pagination.PageNumberPagination):
         return replace_query_param(self.cap_page_size(url), self.page_query_param, page_number)
 
     def cap_page_size(self, url):
-        if int(self.request.query_params.get(self.page_size_query_param, 0)) > self.max_page_size:
+        try:
+            page_size = int(self.request.query_params.get(self.page_size_query_param, 0))
+        except ValueError:
+            # get_page_size() ignores a page_size that is not an integer, so leave it alone here too
+            return url
+        if page_size > self.max_page_size:
             url = replace_query_param(url, self.page_size_query_param, self.max_page_size)
         return url
 
