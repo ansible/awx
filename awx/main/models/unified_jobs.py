@@ -247,7 +247,7 @@ class UnifiedJobTemplate(PolymorphicModel, CommonModelNameNotUnique, ExecutionEn
         # appropriate error message for the remaining field(s) in the unique
         # check and cleanup the errors dictionary.
         errors = super(UnifiedJobTemplate, self)._perform_unique_checks(unique_checks)
-        for key, msgs in errors.items():
+        for key, msgs in list(errors.items()):
             if key != NON_FIELD_ERRORS:
                 continue
             for msg in msgs:
@@ -259,7 +259,7 @@ class UnifiedJobTemplate(PolymorphicModel, CommonModelNameNotUnique, ExecutionEn
                     model_class = self.get_real_concrete_instance_class()
                     errors.setdefault(new_key, []).append(self.unique_error_message(model_class, msg))
             errors[key] = [x for x in msgs if not isinstance(x, (list, tuple))]
-        for key, msgs in errors.items():
+        for key, msgs in list(errors.items()):
             if not msgs:
                 del errors[key]
         return errors
