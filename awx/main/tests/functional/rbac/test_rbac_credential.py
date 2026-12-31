@@ -165,7 +165,7 @@ def test_org_credential_can_copy_query_budget(role_name, alice, org_credential):
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("role_name", ["credential_admin_role", "auditor_role"])
-def test_credential_list_capabilities_query_slope(role_name, get, alice, organization, credentialtype_ssh):
+def test_credential_list_capabilities_query_slope(role_name, get, alice, organization, credentialtype_ssh, disable_database_settings):
     """Each extra credential on the list view costs at most 3 queries.
 
     user_capabilities.copy is not prefetched for credentials, so it is paid per
@@ -173,6 +173,7 @@ def test_credential_list_capabilities_query_slope(role_name, get, alice, organiz
     and the credential lookup that already existed. A can_copy that re-fetches
     the organization and evaluates two roles costs 9 per row. The first request
     pays one-time lazy RBAC setup, so it is issued as a warmup before measuring.
+    Database settings are disabled so cache expiry cannot add unrelated queries.
     """
     getattr(organization, role_name).members.add(alice)
     url = reverse('api:credential_list')
