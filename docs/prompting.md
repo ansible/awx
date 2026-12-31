@@ -254,6 +254,18 @@ If a job is spawned from schedule or a workflow in a state that has rejected
 prompts, this should be logged, but the job should still be launched, without
 those prompts applied.
 
+A schedule still launches the job when it stores a value that is different from
+the job template and that field is no longer enabled with `ask_*_on_launch`
+(or, for extra variables, is no longer accepted by prompting or the survey).
+The job uses the job template value. `job_explanation` and the job output say
+that the saved prompt on launch was not applied, and name each ignored field
+with the schedule value and the template value. A value that
+was never saved on the schedule, or is the same as the template, does not
+produce that notice. An explicit empty string is a saved value. If it differs
+from the template, the job still runs with the template value and the notice
+includes that field. Workflow nodes keep the previous behavior: the rejected
+prompt is logged and the job is still launched, without this notice.
+
 If the job is spawned from a schedule or workflow in a state that cannot be
 launched (typical example is a null `inventory`), then the job should be
 created in an "error" state with `job_explanation` containing a summary

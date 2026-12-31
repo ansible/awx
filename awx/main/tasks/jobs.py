@@ -729,7 +729,8 @@ class BaseTask(object):
         # this run no longer owns the job and must not write its final status.
         owner_task_id = self.instance.celery_task_id or None
         status, rc = 'error', None
-        self.runner_callback.event_ct = 0
+        # Keep events recorded before the run, such as a schedule prompt notice.
+        self.runner_callback.event_ct = self.instance.emitted_events or 0
 
         '''
         Needs to be an object property because status_handler uses it in a callback context
