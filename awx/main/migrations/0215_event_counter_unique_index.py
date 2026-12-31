@@ -21,6 +21,28 @@ EVENT_TABLES = (
 )
 
 
+def create_mssql_counter_indexes(apps, schema_editor):
+    """Enforce event deduplication on SQL Server's unpartitioned event tables."""
+    if schema_editor.connection.vendor != 'microsoft':
+        return
+    quote = schema_editor.quote_name
+    for table, job_ref in EVENT_TABLES:
+        columns = (quote(job_ref), quote('job_created'), quote('counter'))
+        # PostgreSQL permits repeated NULLs in a unique index; filter them out
+        # to preserve that behavior on SQL Server.
+        predicate = ' AND '.join(f'{column} IS NOT NULL' for column in columns)
+        schema_editor.execute(f'CREATE UNIQUE INDEX {quote(table + "_counter_uniq")} ON {quote(table)} ({", ".join(columns)}) WHERE {predicate}')
+
+
+def drop_mssql_counter_indexes(apps, schema_editor):
+    """Remove the SQL Server event deduplication indexes on migration reversal."""
+    if schema_editor.connection.vendor != 'microsoft':
+        return
+    quote = schema_editor.quote_name
+    for table, _ in EVENT_TABLES:
+        schema_editor.execute(f'DROP INDEX {quote(table + "_counter_uniq")} ON {quote(table)}')
+
+
 class Migration(migrations.Migration):
     dependencies = [
         ('main', '0214_instance_departed_at'),
@@ -35,4 +57,5 @@ class Migration(migrations.Migration):
             sqlite_sql=dbawaremigrations.RunSQL.noop,
             sqlite_reverse_sql=dbawaremigrations.RunSQL.noop,
         ),
+        migrations.RunPython(create_mssql_counter_indexes, drop_mssql_counter_indexes),
     ]

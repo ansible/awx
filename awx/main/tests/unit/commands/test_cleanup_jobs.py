@@ -1,6 +1,8 @@
+from datetime import timedelta
 from unittest import mock
 
 import pytest
+from django.utils.timezone import now
 
 from awx.main.management.commands.cleanup_jobs import _pre_delete_job_host_summaries
 from awx.main.models import Host, Inventory, Job, JobHostSummary, Organization
@@ -112,3 +114,71 @@ class TestDeleteMetaPreDelete:
         dm.delete_jobs()
 
         mock_pre_delete.assert_not_called()
+
+
+@pytest.mark.django_db
+class TestFindJobsToDeleteFieldPaths:
+    """Real-model coverage for the vendor-branch values_list field paths.
+
+    The SQL Server branch of find_jobs_to_delete extends the candidate
+    query with joined project / inventory-source columns, and
+    _protect_project_dependencies reads a seven-column lookup. A wrong
+    field name is a FieldError that the mock-based retention tests cannot
+    catch — it would only surface on a real SQL Server deployment.
+    """
+
+    def test_microsoft_project_update_paths_resolve_against_real_models(self, monkeypatch):
+        from awx.main.management.commands import cleanup_jobs
+        from awx.main.models import InventorySource, InventoryUpdate, Project, ProjectUpdate
+
+        monkeypatch.setattr(cleanup_jobs.connection, 'vendor', 'microsoft', raising=False)
+        cutoff = now() - timedelta(days=30)
+        old = cutoff - timedelta(days=1)
+        org = Organization.objects.create(name='org')
+        project = Project.objects.create(name='project', organization=org, scm_type='git')
+        deletable = ProjectUpdate.objects.create(project=project, status='successful', created=old)
+        referenced = ProjectUpdate.objects.create(project=project, status='successful', created=old)
+        project.current_job = referenced
+        project.last_job = referenced
+        project.save()
+        inventory = Inventory.objects.create(name='inv', organization=org)
+        source = InventorySource.objects.create(name='src', inventory=inventory, source='file')
+        dependent = InventoryUpdate.objects.create(
+            inventory_source=source,
+            status='successful',
+            created=old,
+            source='file',
+            source_project_update=deletable,
+        )
+
+        delete_meta = cleanup_jobs.DeleteMeta(logger=mock.MagicMock(), job_class=ProjectUpdate, cutoff=cutoff, dry_run=True)
+        delete_meta.find_jobs_to_delete()
+
+        # The current/last project update is protected, the deletable one
+        # is selected, and its dependent inventory update is queued for
+        # event deletion (deleting the project update cascades it).
+        assert delete_meta.jobs_pk_list == [deletable.pk]
+        assert delete_meta.jobs_to_delete_count == 1
+        assert delete_meta.dependent_inventory_pks == [dependent.pk]
+
+    def test_postgresql_rows_stay_three_columns_for_partition_discovery(self, monkeypatch):
+        from awx.main.management.commands import cleanup_jobs
+        from awx.main.models import Project, ProjectUpdate
+
+        monkeypatch.setattr(cleanup_jobs.connection, 'vendor', 'postgresql', raising=False)
+        cutoff = now() - timedelta(days=30)
+        old = cutoff - timedelta(days=1)
+        org = Organization.objects.create(name='org')
+        project = Project.objects.create(name='project', organization=org)
+        deletable = ProjectUpdate.objects.create(project=project, status='successful', created=old)
+        ProjectUpdate.objects.create(project=project, status='running', created=old)
+
+        delete_meta = cleanup_jobs.DeleteMeta(logger=mock.MagicMock(), job_class=ProjectUpdate, cutoff=cutoff, dry_run=True)
+        delete_meta.find_jobs_to_delete()
+        # PostgreSQL partition discovery unpacks three columns per row; a
+        # vendor guard leaking the SQL Server columns would fail here.
+        delete_meta.identify_excluded_partitions()
+
+        assert delete_meta.jobs_pk_list == [deletable.pk]
+        assert len(delete_meta.parts_no_drop) == 1
+        assert next(iter(delete_meta.parts_no_drop)).startswith('main_projectupdateevent_')

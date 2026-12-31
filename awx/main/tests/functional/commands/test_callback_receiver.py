@@ -6,6 +6,7 @@ from uuid import uuid4
 import redis
 
 from django.db import IntegrityError as DjangoIntegrityError
+from django.db import connection
 from django.test import TransactionTestCase
 from django.utils.timezone import now as tz_now
 
@@ -101,6 +102,13 @@ class TestCallbackBrokerWorker(TransactionTestCase):
         inventory_update = InventoryUpdate.objects.create(source='file', inventory_source=InventorySource.objects.create(source='file'))
         return dict(inventory_update=inventory_update, created=inventory_update.created)
 
+    def duplicate_job_counter_error(self):
+        if connection.vendor == 'microsoft':
+            return DjangoIntegrityError(
+                '23000', "Cannot insert duplicate key row in object 'dbo.main_jobevent' with unique index 'main_jobevent_counter_uniq'. (2601)"
+            )
+        return DjangoIntegrityError('UNIQUE constraint failed: main_jobevent.job_id, main_jobevent.counter, main_jobevent.job_created')
+
     def test_flush_with_valid_event(self):
         worker = CallbackBrokerWorker()
         events = [InventoryUpdateEvent(uuid=str(uuid4()), **self.event_create_kwargs())]
@@ -164,7 +172,7 @@ class TestCallbackBrokerWorker(TransactionTestCase):
         worker.buff = {JobEvent: [duplicate]}
 
         # Simulate the unique constraint firing on bulk_create and on individual save.
-        unique_error = DjangoIntegrityError('UNIQUE constraint failed: main_jobevent.job_id, main_jobevent.counter, main_jobevent.job_created')
+        unique_error = self.duplicate_job_counter_error()
         with mock.patch.object(JobEvent.objects, 'bulk_create', side_effect=unique_error):
             with mock.patch.object(duplicate, 'save', side_effect=unique_error):
                 worker.flush(force=True)
@@ -181,7 +189,7 @@ class TestCallbackBrokerWorker(TransactionTestCase):
         duplicate = JobEvent(job=job, counter=1, job_created=created_ts, uuid=str(uuid4()), created=created_ts, event='playbook_on_stats')
         worker.buff = {JobEvent: [duplicate]}
 
-        unique_error = DjangoIntegrityError('UNIQUE constraint failed: main_jobevent.job_id, main_jobevent.counter, main_jobevent.job_created')
+        unique_error = self.duplicate_job_counter_error()
         with mock.patch.object(JobEvent.objects, 'bulk_create', side_effect=unique_error):
             with mock.patch.object(duplicate, 'save', side_effect=unique_error):
                 with mock.patch('awx.main.dispatch.worker.callback.job_stats_wrapup') as wrapup:

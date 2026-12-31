@@ -5,6 +5,8 @@ from django.test.utils import override_settings
 from django.conf import settings
 from django.core.management import call_command
 import os
+from unittest import mock
+
 import pytest
 
 from awx.main import models
@@ -59,6 +61,31 @@ class TestKeyRegeneration:
         settings._awx_conf_memoizedcache.clear()
         with override_settings(SECRET_KEY=new_key):
             assert settings.REDHAT_PASSWORD == 'sensitive'
+
+    @pytest.mark.parametrize('rekey_fails', [False, True], ids=['rekey_completes', 'rekey_raises'])
+    def test_setting_saves_still_refresh_cache_after_rekey(self, rekey_fails, monkeypatch):
+        """A Setting saved after re-keying is read back, not a stale cached value.
+
+        The command detaches the cache-invalidating post_save receiver while it
+        re-encrypts settings, since their decrypted values do not change. It must
+        reattach the receiver, even when re-encryption fails part way, or every
+        later Setting save in the same process keeps serving the old cached value.
+        """
+        Setting.objects.create(key='REDHAT_PASSWORD', value='sensitive')
+        command = regenerate_secret_key.Command()
+        if rekey_fails:
+            monkeypatch.setattr(regenerate_secret_key, 'encrypt_field', mock.Mock(side_effect=RuntimeError('re-encrypt failed')))
+            with pytest.raises(RuntimeError, match='re-encrypt failed'):
+                command.handle()
+        else:
+            command.handle()
+
+        assert settings.REDHAT_USERNAME == ''
+        username = Setting.objects.create(key='REDHAT_USERNAME', value='saved-after-rekey')
+        try:
+            assert settings.REDHAT_USERNAME == 'saved-after-rekey'
+        finally:
+            username.delete()
 
     def test_encrypted_notification_secrets(self, notification_template_with_encrypt):
         # test basic decryption

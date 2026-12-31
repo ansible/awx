@@ -1166,6 +1166,9 @@ def table_exists(cursor, table_name):
 
 def create_partition(tblname, start=None):
     """Creates new partition table for events.  By default it covers the current hour."""
+    if connection.vendor == 'microsoft':
+        # SQL Server stores events in the unpartitioned base tables.
+        return
     if start is None:
         start = now()
 
