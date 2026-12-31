@@ -69,6 +69,26 @@ from awx.main.fields import AskForField, OrderedManyToManyField
 __all__ = ['UnifiedJobTemplate', 'UnifiedJob', 'StdoutMaxBytesExceeded']
 
 logger = logging.getLogger('awx.main.models.unified_jobs')
+
+
+def get_ui_url_base():
+    """Base URL for UI links embedded in notification payloads.
+
+    On 2.5+ containerized and operator installs nothing sets TOWER_URL_BASE
+    to the real hostname, so it keeps its ``https://platformhost`` placeholder
+    and every notification link is unresolvable (AAP-87127). Those installs
+    do configure the gateway's customer-facing URL as RESOURCE_SERVER['URL'],
+    so use it whenever the setting was left at the placeholder. Installs that
+    set TOWER_URL_BASE explicitly keep their value.
+    """
+    base = settings.TOWER_URL_BASE
+    if base == 'https://platformhost':
+        gateway_url = (getattr(settings, 'RESOURCE_SERVER', None) or {}).get('URL', '')
+        if gateway_url:
+            base = gateway_url
+    return base
+
+
 logger_job_lifecycle = logging.getLogger('awx.analytics.job_lifecycle')
 # NOTE: ACTIVE_STATES moved to constants because it is used by parent modules
 

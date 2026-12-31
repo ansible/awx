@@ -18,8 +18,9 @@ from ansible_base.lib.utils.models import prevent_search
 from awx.api.versioning import reverse
 from awx.main.models.base import AD_HOC_JOB_TYPE_CHOICES, VERBOSITY_CHOICES, VarsDictProperty
 from awx.main.models.events import AdHocCommandEvent, UnpartitionedAdHocCommandEvent
-from awx.main.models.unified_jobs import UnifiedJob
+from awx.main.models.unified_jobs import UnifiedJob, get_ui_url_base
 from awx.main.models.notifications import JobNotificationMixin, NotificationTemplate
+
 
 logger = logging.getLogger('awx.main.models.ad_hoc_commands')
 
@@ -161,7 +162,7 @@ class AdHocCommand(UnifiedJob, JobNotificationMixin):
         return reverse('api:ad_hoc_command_detail', kwargs={'pk': self.pk}, request=request)
 
     def get_ui_url(self):
-        return urljoin(settings.TOWER_URL_BASE, "{}/jobs/command/{}".format(settings.OPTIONAL_UI_URL_PREFIX, self.pk))
+        return urljoin(get_ui_url_base(), "{}/jobs/command/{}".format(settings.OPTIONAL_UI_URL_PREFIX, self.pk))
 
     @property
     def notification_templates(self):
