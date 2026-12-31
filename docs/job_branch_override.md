@@ -65,6 +65,20 @@ Job Templates will not be validated, and users will have to launch
 the Job Template in order to verify presence of the expected playbook.
 
 
+### SCM inventory sources
+
+A job's `scm_branch` selects its playbook revision. A project-backed inventory
+source has its own `scm_branch`. For example, a job launched on `topic` with a
+source pinned to `stable` runs the `topic` playbook against inventory imported
+from `stable`, assuming that source has been synchronized. Leaving the source
+branch blank selects the source project's default branch.
+
+When a source has **Update on launch** enabled and its configured branch
+changes, the next job requests a new inventory update even if the previous
+branch's update is within the cache timeout. Each sync imports into the same
+AWX inventory. For concurrent deployments that require independent inventory
+contents, use separate AWX inventories with their respective sources pinned.
+
 ### Git Refspec
 
 The field `scm_refspec` has been added to projects. This is provided by

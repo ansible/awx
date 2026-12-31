@@ -21,7 +21,7 @@ from urllib3.exceptions import ConnectTimeoutError
 # Django
 from django.conf import settings
 from django.core.exceptions import FieldError, ObjectDoesNotExist
-from django.db.models import Q, Sum, Count, Subquery, OuterRef
+from django.db.models import Q, Sum, Count, Subquery, OuterRef, F
 from django.db import IntegrityError, ProgrammingError, transaction, connection
 from django.db.models.fields.related import ManyToManyField, ForeignKey
 from django.db.models.functions import Trunc
@@ -3191,14 +3191,21 @@ class JobTemplateCallback(GenericAPIView):
             matching_hosts = self.find_matching_hosts()
         else:
             return Response({"msg": _("Cannot start automatically, an inventory is required.")}, status=status.HTTP_400_BAD_REQUEST)
-        # If the host is not found, update the inventory before trying to
-        # match again.
+        # A host from the previous branch may have a different name or be
+        # absent after the scheduler refreshes the inventory. Resolve it first.
+        inventory_sources = job_template.inventory.inventory_sources.filter(update_on_launch=True)
+        last_import = models.InventoryUpdate.objects.filter(inventory_source_id=OuterRef('pk'), status='successful').order_by('-finished', '-pk')
+        changed_sources = set(
+            inventory_sources.filter(source='scm')
+            .annotate(imported_branch=Subquery(last_import.values('scm_branch')[:1]))
+            .exclude(imported_branch=F('scm_branch'))
+            .values_list('pk', flat=True)
+        )
         inventory_sources_already_updated = []
-        if len(matching_hosts) != 1:
-            inventory_sources = job_template.inventory.inventory_sources.filter(update_on_launch=True)
+        if len(matching_hosts) != 1 or changed_sources:
             inventory_update_pks = set()
             for inventory_source in inventory_sources:
-                if inventory_source.needs_update_on_launch:
+                if inventory_source.pk in changed_sources or (len(matching_hosts) != 1 and inventory_source.needs_update_on_launch):
                     # FIXME: Doesn't check for any existing updates.
                     inventory_update = inventory_source.create_inventory_update(**{'_eager_fields': {'launch_type': 'callback'}})
                     inventory_update.signal_start()
@@ -3212,6 +3219,8 @@ class JobTemplateCallback(GenericAPIView):
             # to the list to be excluded when running the job.
             for inventory_update in models.InventoryUpdate.objects.filter(pk__in=inventory_update_pks, status='successful'):
                 inventory_sources_already_updated.append(inventory_update.inventory_source_id)
+            if changed_sources.difference(inventory_sources_already_updated):
+                return Response(dict(msg=_('Could not refresh inventory for the configured branch.')), status=status.HTTP_400_BAD_REQUEST)
             matching_hosts = self.find_matching_hosts()
         # Check matching hosts.
         if not matching_hosts:

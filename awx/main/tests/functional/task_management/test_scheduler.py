@@ -371,6 +371,43 @@ def test_single_job_dependencies_inventory_update_launch(controlplane_instance_g
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize('status', ['pending', 'successful'])
+@pytest.mark.parametrize('old_ref,new_ref', [('stable', 'topic'), ('topic', ''), ('', 'topic'), ('stable', 'stable')])
+def test_inventory_dependency_uses_configured_scm_branch(scm_inventory_source, job_template, status, old_ref, new_ref):
+    source = scm_inventory_source
+    project = source.source_project
+    project.allow_override = True
+    project.save(update_fields=['allow_override'])
+    source.update_on_launch = True
+    source.update_cache_timeout = 3600
+    # A previous success for the requested pin cannot stand in for the current inventory.
+    source.scm_branch = new_ref
+    source.save()
+    older = source.create_inventory_update()
+    older.status = 'successful'
+    older.finished = older.created
+    older.save()
+    source.scm_branch = old_ref
+    source.save(update_fields=['scm_branch'])
+    previous = source.create_inventory_update()
+    previous.status = status
+    previous.finished = previous.created if status == 'successful' else None
+    previous.save()
+
+    source.scm_branch = new_ref
+    source.save(update_fields=['scm_branch'])
+    job_template.inventory = source.inventory
+    job_template.project = project
+    job_template.save()
+    job = create_job(job_template, dependencies_processed=False)
+    DependencyManager().schedule()
+
+    dependency = job.dependent_jobs.get()
+    assert dependency.scm_branch == new_ref
+    assert (dependency.pk == previous.pk) == (new_ref == old_ref)
+
+
+@pytest.mark.django_db
 def test_inventory_update_launches_project_update(scm_inventory_source):
     ii = scm_inventory_source
     project = scm_inventory_source.source_project

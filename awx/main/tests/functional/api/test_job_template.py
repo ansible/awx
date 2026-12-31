@@ -4,7 +4,7 @@ from unittest import mock
 # AWX
 from awx.api.serializers import JobTemplateSerializer
 from awx.api.versioning import reverse
-from awx.main.models import Job, JobTemplate, CredentialType, WorkflowJobTemplate, Organization, Project, Inventory
+from awx.main.models import Job, JobTemplate, CredentialType, WorkflowJobTemplate, Organization, Project, Inventory, InventoryUpdate
 from awx.main.migrations import _save_password_keys as save_password_keys
 
 # Django
@@ -389,6 +389,47 @@ class TestJobTemplateCallbackProxyIntegration:
     def job_template(self, inventory, project):
         jt = JobTemplate.objects.create(name='test-jt', inventory=inventory, project=project, playbook='helloworld.yml', host_config_key='abcd')
         return jt
+
+    @pytest.mark.parametrize('branch, status, expected', [('old', 'successful', 201), ('new', 'successful', 201), ('new', 'failed', 400)])
+    def test_callback_matches_host_on_configured_branch(self, job_template, scm_inventory_source, admin_user, post, branch, status, expected):
+        source = scm_inventory_source
+        source.source_project.allow_override = True
+        source.source_project.save(update_fields=['allow_override'])
+        source.update_on_launch = True
+        source.update_cache_timeout = 3600
+        source.scm_branch = 'old'
+        source.save()
+        previous = source.create_inventory_update()
+        previous.status = 'successful'
+        previous.finished = previous.created
+        previous.save()
+        source.scm_branch = branch
+        source.save(update_fields=['scm_branch'])
+        host = job_template.inventory.hosts.create(name='old-host', variables='ansible_host: 192.0.2.1')
+
+        def refresh(update):
+            assert update.scm_branch == 'new'
+            if status == 'successful':
+                host.name = 'new-host'
+                host.save()
+            update.status = status
+            update.finished = update.created
+            update.save()
+            return True
+
+        with mock.patch.object(InventoryUpdate, 'signal_start', autospec=True, side_effect=refresh) as start:
+            post(
+                url=reverse('api:job_template_callback', kwargs={'pk': job_template.pk}),
+                data={'host_config_key': 'abcd'},
+                user=admin_user,
+                expect=expected,
+                REMOTE_ADDR='192.0.2.1',
+            )
+        assert start.call_count == (1 if branch == 'new' else 0)
+        if expected == 201:
+            assert job_template.jobs.get().limit == f'{branch}-host'
+        else:
+            assert not job_template.jobs.exists()
 
     @override_settings(REMOTE_HOST_HEADERS=['HTTP_X_FROM_THE_LOAD_BALANCER', 'REMOTE_ADDR', 'REMOTE_HOST'], PROXY_IP_ALLOWED_LIST=['my.proxy.example.org'])
     def test_host_not_found(self, job_template, admin_user, post, rsa_keypair):  # noqa: F811
