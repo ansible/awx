@@ -10568,6 +10568,73 @@ paths:
         required: true
       tags:
       - job_templates
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Survey specification. Submitting replaces the existing
+                survey on the template.
+              required:
+              - name
+              - description
+              - spec
+              properties:
+                name:
+                  type: string
+                  description: Name of the survey.
+                description:
+                  type: string
+                  description: Description of the survey.
+                spec:
+                  type: array
+                  description: Survey questions. Must contain at least one question.
+                  minItems: 1
+                  items:
+                    type: object
+                    required:
+                    - type
+                    - question_name
+                    - variable
+                    - required
+                    properties:
+                      type:
+                        type: string
+                        enum:
+                        - float
+                        - integer
+                        - multiplechoice
+                        - multiselect
+                        - password
+                        - text
+                        - textarea
+                        description: Question type.
+                      question_name:
+                        type: string
+                        description: Question text shown at launch time.
+                      question_description:
+                        type: string
+                        description: Optional longer description of the question.
+                      variable:
+                        type: string
+                        description: Answer variable name; must be unique within the
+                          survey and is passed as an extra_var at launch.
+                      required:
+                        type: boolean
+                        description: Whether an answer is required at launch time.
+                      default:
+                        description: Default answer. The expected type depends on
+                          the question type.
+                      choices:
+                        type: string
+                        description: Choices for multiplechoice/multiselect questions,
+                          separated by newlines.
+                      min:
+                        type: integer
+                        description: Minimum value for integer/float questions.
+                      max:
+                        type: integer
+                        description: Maximum value for integer/float questions.
       responses:
         '200':
           description: No response body
@@ -20766,6 +20833,73 @@ paths:
         required: true
       tags:
       - workflow_job_templates
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Survey specification. Submitting replaces the existing
+                survey on the template.
+              required:
+              - name
+              - description
+              - spec
+              properties:
+                name:
+                  type: string
+                  description: Name of the survey.
+                description:
+                  type: string
+                  description: Description of the survey.
+                spec:
+                  type: array
+                  description: Survey questions. Must contain at least one question.
+                  minItems: 1
+                  items:
+                    type: object
+                    required:
+                    - type
+                    - question_name
+                    - variable
+                    - required
+                    properties:
+                      type:
+                        type: string
+                        enum:
+                        - float
+                        - integer
+                        - multiplechoice
+                        - multiselect
+                        - password
+                        - text
+                        - textarea
+                        description: Question type.
+                      question_name:
+                        type: string
+                        description: Question text shown at launch time.
+                      question_description:
+                        type: string
+                        description: Optional longer description of the question.
+                      variable:
+                        type: string
+                        description: Answer variable name; must be unique within the
+                          survey and is passed as an extra_var at launch.
+                      required:
+                        type: boolean
+                        description: Whether an answer is required at launch time.
+                      default:
+                        description: Default answer. The expected type depends on
+                          the question type.
+                      choices:
+                        type: string
+                        description: Choices for multiplechoice/multiselect questions,
+                          separated by newlines.
+                      min:
+                        type: integer
+                        description: Minimum value for integer/float questions.
+                      max:
+                        type: integer
+                        description: Maximum value for integer/float questions.
       responses:
         '200':
           description: No response body

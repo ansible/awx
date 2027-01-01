@@ -7,6 +7,7 @@ from django.test import override_settings
 from ansible_base.lib.utils.models import get_type_for_model
 
 from awx.api.versioning import reverse
+from awx.main.constants import SURVEY_TYPE_MAPPING
 from awx.main.models.jobs import JobTemplate, Job
 from awx.main.models.activity_stream import ActivityStream
 from awx.main.access import JobTemplateAccess
@@ -351,3 +352,33 @@ def test_survey_spec_post_allows_markup_when_toggle_off(post, admin_user, job_te
             user=admin_user,
             expect=200,
         )
+
+
+SURVEY_SPEC_OPENAPI_PATHS = (
+    '/api/v2/job_templates/{id}/survey_spec/',
+    '/api/v2/workflow_job_templates/{id}/survey_spec/',
+)
+
+
+@pytest.mark.django_db
+def test_survey_spec_post_openapi_request_body(get, admin_user):
+    "The OpenAPI schema advertises the JSON survey document the survey_spec POST endpoints accept."
+    response = get('/api/v2/docs/schema/', user=admin_user, expect=200)
+    for path in SURVEY_SPEC_OPENAPI_PATHS:
+        post = response.data['paths'][path]['post']
+        assert 'requestBody' in post, f'{path} POST does not advertise a request body'
+        body = post['requestBody']['content']['application/json']['schema']
+        assert body['required'] == ['name', 'description', 'spec']
+        assert set(body['properties']) == {'name', 'description', 'spec'}
+        question = body['properties']['spec']['items']
+        assert set(question['required']) == {'type', 'question_name', 'variable', 'required'}
+        assert set(question['properties']['type']['enum']) == set(SURVEY_TYPE_MAPPING.keys())
+
+
+@pytest.mark.django_db
+def test_survey_spec_get_delete_openapi_no_request_body(get, admin_user):
+    "Read and delete operations on survey_spec must not grow request bodies."
+    response = get('/api/v2/docs/schema/', user=admin_user, expect=200)
+    for path in SURVEY_SPEC_OPENAPI_PATHS:
+        assert 'requestBody' not in response.data['paths'][path]['get']
+        assert 'requestBody' not in response.data['paths'][path]['delete']

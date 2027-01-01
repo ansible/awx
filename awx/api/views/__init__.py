@@ -2854,6 +2854,51 @@ class JobTemplateSchedulesList(SubListCreateAPIView):
     resource_purpose = 'schedules of a job template'
 
 
+# Survey specs are raw JSON documents validated by hand in
+# JobTemplateSurveySpec._validate_spec_data rather than by a DRF serializer,
+# so the OpenAPI request body is declared as a raw schema dict mirroring that
+# validation. drf-spectacular emits raw dicts verbatim.
+SURVEY_SPEC_REQUEST_SCHEMA = {
+    'type': 'object',
+    'description': 'Survey specification. Submitting replaces the existing survey on the template.',
+    'required': ['name', 'description', 'spec'],
+    'properties': {
+        'name': {'type': 'string', 'description': 'Name of the survey.'},
+        'description': {'type': 'string', 'description': 'Description of the survey.'},
+        'spec': {
+            'type': 'array',
+            'description': 'Survey questions. Must contain at least one question.',
+            'minItems': 1,
+            'items': {
+                'type': 'object',
+                'required': ['type', 'question_name', 'variable', 'required'],
+                'properties': {
+                    'type': {
+                        'type': 'string',
+                        'enum': sorted(SURVEY_TYPE_MAPPING.keys()),
+                        'description': 'Question type.',
+                    },
+                    'question_name': {'type': 'string', 'description': 'Question text shown at launch time.'},
+                    'question_description': {'type': 'string', 'description': 'Optional longer description of the question.'},
+                    'variable': {
+                        'type': 'string',
+                        'description': 'Answer variable name; must be unique within the survey and is passed as an extra_var at launch.',
+                    },
+                    'required': {'type': 'boolean', 'description': 'Whether an answer is required at launch time.'},
+                    'default': {'description': 'Default answer. The expected type depends on the question type.'},
+                    'choices': {
+                        'type': 'string',
+                        'description': 'Choices for multiplechoice/multiselect questions, separated by newlines.',
+                    },
+                    'min': {'type': 'integer', 'description': 'Minimum value for integer/float questions.'},
+                    'max': {'type': 'integer', 'description': 'Maximum value for integer/float questions.'},
+                },
+            },
+        },
+    },
+}
+
+
 class JobTemplateSurveySpec(GenericAPIView):
     model = models.JobTemplate
     obj_permission_type = 'admin'
@@ -2869,7 +2914,8 @@ class JobTemplateSurveySpec(GenericAPIView):
     @extend_schema_if_available(
         extensions={
             "x-ai-description": "Create or update the survey specification for a job template. Surveys prompt users for input variables at launch time."
-        }
+        },
+        request={'application/json': SURVEY_SPEC_REQUEST_SCHEMA},
     )
     def post(self, request, *args, **kwargs):
         obj = self.get_object()
