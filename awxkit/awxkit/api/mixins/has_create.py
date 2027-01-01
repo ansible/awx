@@ -155,11 +155,14 @@ class DSAdapter(object):
         return str(list(self._lookup.keys()))
 
     def __getattr__(self, attr):
-        if attr in self._lookup:
-            dep = self.dependency_store[self._lookup[attr]]
+        # copy and pickle look up attributes before __init__ has populated __dict__,
+        # so reading self._lookup or self.owner here would recurse.
+        lookup = self.__dict__.get('_lookup', {})
+        if attr in lookup:
+            dep = self.dependency_store[lookup[attr]]
             if dep:
                 return dep
-        raise AttributeError('{0.owner} has no dependency "{1}"'.format(self, attr))
+        raise AttributeError('{0} has no dependency "{1}"'.format(self.__dict__.get('owner'), attr))
 
     def __getitem__(self, item):
         return getattr(self, item)
