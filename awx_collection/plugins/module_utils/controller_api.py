@@ -648,6 +648,20 @@ class ControllerAPIModule(ControllerModule):
                 self.fail_json(msg="There was a network error of some kind trying to connect to your host ({0}): {1}.".format(url.netloc, con_err))
 
             except (HTTPError) as he:
+                # Read the error body once so every failure path below can
+                # surface the server's actual response (see issue #14375).
+                # Reading is best-effort: a truncated or broken body must not
+                # raise out of this handler and bypass retry/404 recovery.
+                try:
+                    page_data = he.read()
+                except Exception:
+                    page_data = b''
+                raw = page_data.decode('utf-8', errors='replace') if isinstance(page_data, bytes) else str(page_data)
+                try:
+                    exit_data = {'status_code': he.code, 'json': loads(raw)}
+                except ValueError:
+                    exit_data = {'status_code': he.code, 'text': raw}
+
                 # ---- Retryable HTTP errors ----
                 if self.is_retryable(he.code, method, url.path):
                     # Exhausted retries on a retryable error go on to regular failure checks.
@@ -656,23 +670,26 @@ class ControllerAPIModule(ControllerModule):
                     # Exhausted retries - provide informative message
                     self.fail_json(
                         msg="Request to {0} failed with status {1} after {2} retries. "
-                            "This may indicate the server is overloaded.".format(url.path, he.code, max_retries)
+                            "This may indicate the server is overloaded.".format(url.path, he.code, max_retries),
+                        **exit_data
                     )
                 # ---- Non-retryable HTTP errors (existing behaviour preserved) ----
                 if he.code >= 500:
-                    self.fail_json(msg='The host sent back a server error ({1}): {0}. Please check the logs and try again later'.format(url.path, he))
+                    self.fail_json(
+                        msg='The host sent back a server error ({1}): {0}. Please check the logs and try again later'.format(url.path, he),
+                        **exit_data
+                    )
                 elif he.code == 401:
-                    self.fail_json(msg='Invalid authentication credentials for {0} (HTTP 401).'.format(url.path))
+                    self.fail_json(msg='Invalid authentication credentials for {0} (HTTP 401).'.format(url.path), **exit_data)
                 elif he.code == 403:
-                    body = he.read()
-                    raw = body.decode('utf-8') if isinstance(body, bytes) else str(body)
                     if 'unable to connect to database' in raw.lower():
                         if attempt < max_retries:
                             continue
                         self.fail_json(
                             msg="Request to {0} failed with status 403 (database unavailable) after {1} retries.".format(url.path, max_retries),
+                            **exit_data
                         )
-                    # Reuse raw instead of reading again
+                    # Reuse the already-read body for the detail message
                     try:
                         err_msg = loads(raw)
                         err_msg = err_msg['detail']
@@ -680,21 +697,20 @@ class ControllerAPIModule(ControllerModule):
                         err_msg = raw
                     prepend_msg = " Use the collection ansible.platform to modify resources Organization, User, or Team." if (
                         "this resource via the platform ingress") in err_msg else ""
-                    self.fail_json(msg="You don't have permission to {1} to {0} (HTTP 403).{2}".format(url.path, method, prepend_msg))
+                    self.fail_json(
+                        msg="You don't have permission to {1} to {0} (HTTP 403).{2}".format(url.path, method, prepend_msg),
+                        **exit_data
+                    )
                 elif he.code == 404:
                     if kwargs.get('return_none_on_404', False):
                         return None
-                    self.fail_json(msg='The requested object could not be found at {0}.'.format(url.path))
+                    self.fail_json(msg='The requested object could not be found at {0}.'.format(url.path), **exit_data)
                 elif he.code == 405:
-                    self.fail_json(msg="Cannot make a request with the {0} method to this endpoint {1}".format(method, url.path))
+                    self.fail_json(msg="Cannot make a request with the {0} method to this endpoint {1}".format(method, url.path), **exit_data)
                 elif he.code >= 400:
-                    page_data = he.read()
-                    try:
-                        return {'status_code': he.code, 'json': loads(page_data)}
-                    except ValueError:
-                        return {'status_code': he.code, 'text': page_data}
+                    return exit_data
                 else:
-                    self.fail_json(msg="Unexpected return code when calling {0}: {1}".format(url.geturl(), he))
+                    self.fail_json(msg="Unexpected return code when calling {0}: {1}".format(url.geturl(), he), **exit_data)
 
             except (Exception) as e:
                 self.fail_json(msg="There was an unknown error when trying to connect to {2}: {0} {1}".format(type(e).__name__, e, url.geturl()))
