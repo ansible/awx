@@ -5,7 +5,33 @@ general dispatch point — non-postgres vendors follow the sqlite branch unless
 an mssql_* override is given.
 """
 
-from django.db import migrations
+from django.db import migrations, OperationalError
+
+
+class RemoveIndex(migrations.RemoveIndex):
+    """
+    Database-aware RemoveIndex that tolerates SQLite's already-missing indexes.
+
+    In Django 5.2+, SQLite table rewrites (triggered by AlterField operations)
+    drop multi-column indexes, so an index added by an earlier migration can
+    already be gone by the time a later migration removes it (this is why
+    AlterIndexTogether and RenameIndex below skip it on SQLite too). On SQLite
+    this ignores the resulting "no such index" error; on PostgreSQL, where the
+    index really exists, it uses Django's standard DROP INDEX unchanged.
+    """
+
+    def database_forwards(self, app_label, schema_editor, from_state, to_state):
+        if not schema_editor.connection.vendor.startswith('postgres'):
+            # SQLite-specific handling: the index was never created here
+            try:
+                super().database_forwards(app_label, schema_editor, from_state, to_state)
+            except OperationalError as exc:
+                if 'no such index' in str(exc):
+                    return
+                raise
+        else:
+            # PostgreSQL: standard behavior
+            super().database_forwards(app_label, schema_editor, from_state, to_state)
 
 
 class AlterIndexTogether(migrations.AlterIndexTogether):
@@ -149,6 +175,7 @@ class _sqlitemigrations:
     RunSQL = RunSQL
     AlterIndexTogether = AlterIndexTogether
     RenameIndex = RenameIndex
+    RemoveIndex = RemoveIndex
 
 
 dbawaremigrations = _sqlitemigrations()
