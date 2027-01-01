@@ -1,5 +1,8 @@
 import pytest
 
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+
 from awx.api.versioning import reverse
 from awx.main.models import AdHocCommand, AdHocCommandEvent, JobEvent
 
@@ -46,6 +49,25 @@ def test_ad_hoc_events_sublist_truncation(get, organization_factory, job_templat
 
     response = get(url, user=objs.superusers.admin, expect=200)
     assert (len(response.data['results'][0]['stdout']) == 1025) == expected
+
+
+@pytest.mark.django_db
+def test_job_job_events_pagination_with_equal_start_line(get, admin, job_template):
+    job = job_template.create_unified_job()
+    # Events that print nothing share a start_line with the next event.
+    for counter, start_line in ((4, 2), (3, 0), (2, 0), (1, 0)):
+        JobEvent.create_from_data(job_id=job.pk, uuid=f'uuid{counter}', counter=counter, start_line=start_line, job_created=job.created).save()
+
+    url = reverse('api:job_job_events_list', kwargs={'pk': job.pk})
+    with CaptureQueriesContext(connection) as queries:
+        counters = [get(f'{url}?page_size=1&page={page}', user=admin, expect=200).data['results'][0]['counter'] for page in range(1, 5)]
+
+    assert counters == [1, 2, 3, 4]
+    # SQLite returns tied rows in counter order even when the query does not ask
+    # for it (PostgreSQL does not), so check the ordering that was requested.
+    event_queries = [q['sql'] for q in queries.captured_queries if 'ORDER BY "main_jobevent"."start_line"' in q['sql']]
+    assert len(event_queries) == 4
+    assert all('ORDER BY "main_jobevent"."start_line" ASC, "main_jobevent"."counter" ASC' in sql for sql in event_queries)
 
 
 @pytest.mark.django_db

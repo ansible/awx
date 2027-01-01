@@ -4278,7 +4278,8 @@ class JobJobEventsList(BaseJobEventsList):
     def get_queryset(self):
         job = self.get_parent_object()
         self.check_parent_access(job)
-        return job.get_event_queryset().prefetch_related('job__job_template', 'host').order_by('start_line')
+        # events that print nothing share a start_line, counter keeps pagination stable
+        return job.get_event_queryset().prefetch_related('job__job_template', 'host').order_by('start_line', 'counter')
 
 
 class JobJobEventsChildrenSummary(APIView):
