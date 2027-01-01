@@ -4,6 +4,13 @@ __metaclass__ = type
 
 import json
 import sys
+from io import BytesIO
+from urllib.error import HTTPError
+
+import pytest
+
+from ansible.module_utils import basic
+from ansible.module_utils.common.text.converters import to_bytes
 
 from awx.main.models import Organization, Team, Project, Inventory
 from requests.models import Response
@@ -214,3 +221,129 @@ def test_multiple_lookup(run_module, admin_user):
     assert 'foo' in result['msg']
     assert 'returned 2 items, expected 1' in result['msg']
     assert 'query' in result
+
+
+def make_controller_module(collection_import, module_args=None, error_callback=None):
+    ControllerAPIModule = collection_import('plugins.module_utils.controller_api').ControllerAPIModule
+    cli_data = {'ANSIBLE_MODULE_ARGS': {'aap_token': 'test-token'} if module_args is None else module_args}
+    with mock.patch.object(basic, '_ANSIBLE_ARGS', to_bytes(json.dumps(cli_data))):
+        if hasattr(basic, '_ANSIBLE_PROFILE'):
+            with mock.patch.object(basic, '_ANSIBLE_PROFILE', 'legacy'):
+                return ControllerAPIModule(argument_spec=dict(), error_callback=error_callback)
+        return ControllerAPIModule(argument_spec=dict(), error_callback=error_callback)
+
+
+def make_http_error_opener(status_code, body):
+    def opener(self, method, url, **kwargs):
+        raise HTTPError(url, status_code, 'error', {}, BytesIO(body))
+
+    return opener
+
+
+def failing_request_payload(collection_import, status_code, body, method='GET', endpoint='projects', module_args=None, **request_kwargs):
+    errors = []
+
+    def error_callback(**kwargs):
+        errors.append(kwargs)
+        raise SystemExit(1)
+
+    module = make_controller_module(collection_import, module_args=module_args, error_callback=error_callback)
+    with mock.patch('ansible.module_utils.urls.Request.open', new=make_http_error_opener(status_code, body)):
+        with pytest.raises(SystemExit):
+            module.make_request(method, endpoint, **request_kwargs)
+    assert len(errors) == 1, errors
+    return errors[0]
+
+
+def test_403_error_includes_response_detail(collection_import):
+    # A 403 body carries the real reason (issue #14375); the failure payload
+    # must surface it instead of dropping it behind the generic message.
+    body = json.dumps({'detail': 'Related job project_update 86 (successful) is still processing events.'}).encode('utf-8')
+    payload = failing_request_payload(collection_import, 403, body, method='DELETE', endpoint='projects/24')
+
+    assert payload['msg'] == "You don't have permission to DELETE to /api/v2/projects/24/ (HTTP 403)."
+    assert payload['status_code'] == 403
+    assert payload['json'] == {'detail': 'Related job project_update 86 (successful) is still processing events.'}
+
+
+def test_403_platform_ingress_detail_keeps_hint_and_json(collection_import):
+    detail = 'You cannot edit this resource via the platform ingress.'
+    body = json.dumps({'detail': detail}).encode('utf-8')
+    payload = failing_request_payload(collection_import, 403, body, method='PATCH', endpoint='organizations/1')
+
+    assert 'ansible.platform' in payload['msg']
+    assert payload['status_code'] == 403
+    assert payload['json'] == {'detail': detail}
+
+
+def test_500_error_includes_response_body(collection_import):
+    body = json.dumps({'detail': 'Internal server error'}).encode('utf-8')
+    payload = failing_request_payload(collection_import, 500, body, module_args={'aap_token': 'test-token', 'max_retries': 0})
+
+    assert payload['status_code'] == 500
+    assert payload['json'] == {'detail': 'Internal server error'}
+
+
+def test_500_exhausted_retries_includes_response_body(collection_import):
+    body = json.dumps({'detail': 'still down'}).encode('utf-8')
+    payload = failing_request_payload(collection_import, 502, body, module_args={'aap_token': 'test-token', 'max_retries': 0})
+
+    assert 'after 0 retries' in payload['msg']
+    assert payload['status_code'] == 502
+    assert payload['json'] == {'detail': 'still down'}
+
+
+def test_401_error_includes_response_body(collection_import):
+    body = json.dumps({'detail': 'Authentication credentials were not provided.'}).encode('utf-8')
+    payload = failing_request_payload(collection_import, 401, body)
+
+    assert payload['status_code'] == 401
+    assert payload['json'] == {'detail': 'Authentication credentials were not provided.'}
+
+
+def test_403_non_json_body_includes_response_text(collection_import):
+    payload = failing_request_payload(collection_import, 403, b'<html>proxy error</html>')
+
+    assert payload['msg'] == "You don't have permission to GET to /api/v2/projects/ (HTTP 403)."
+    assert payload['status_code'] == 403
+    assert payload['text'] == '<html>proxy error</html>'
+
+
+def test_404_error_includes_response_body(collection_import):
+    body = json.dumps({'detail': 'Not found.'}).encode('utf-8')
+    payload = failing_request_payload(collection_import, 404, body, endpoint='projects/999')
+
+    assert payload['status_code'] == 404
+    assert payload['json'] == {'detail': 'Not found.'}
+
+
+def test_405_error_includes_response_body(collection_import):
+    body = json.dumps({'detail': 'Method "GET" not allowed.'}).encode('utf-8')
+    payload = failing_request_payload(collection_import, 405, body)
+
+    assert payload['msg'] == 'Cannot make a request with the GET method to this endpoint /api/v2/projects/'
+    assert payload['status_code'] == 405
+    assert payload['json'] == {'detail': 'Method "GET" not allowed.'}
+
+
+def test_404_return_none_on_404_unchanged(collection_import):
+    module = make_controller_module(collection_import)
+    with mock.patch('ansible.module_utils.urls.Request.open', new=make_http_error_opener(404, b'{"detail": "Not found."}')):
+        assert module.make_request('GET', 'projects/999', return_none_on_404=True) is None
+
+
+def test_400_non_json_error_returns_response_text(collection_import):
+    module = make_controller_module(collection_import)
+    with mock.patch('ansible.module_utils.urls.Request.open', new=make_http_error_opener(400, b'plain text failure')):
+        response = module.make_request('POST', 'projects')
+
+    assert response == {'status_code': 400, 'text': 'plain text failure'}
+
+
+def test_400_json_error_returns_response_json(collection_import):
+    module = make_controller_module(collection_import)
+    body = json.dumps({'detail': 'bad request'}).encode('utf-8')
+    with mock.patch('ansible.module_utils.urls.Request.open', new=make_http_error_opener(400, body)):
+        response = module.make_request('POST', 'projects')
+
+    assert response == {'status_code': 400, 'json': {'detail': 'bad request'}}
