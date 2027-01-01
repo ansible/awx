@@ -4,6 +4,7 @@ __metaclass__ = type
 
 import json
 import sys
+from http.client import IncompleteRead
 from io import BytesIO
 from urllib.error import HTTPError
 
@@ -347,3 +348,56 @@ def test_400_json_error_returns_response_json(collection_import):
         response = module.make_request('POST', 'projects')
 
     assert response == {'status_code': 400, 'json': {'detail': 'bad request'}}
+
+
+class _TruncatedBody:
+    def read(self, *args, **kwargs):
+        raise IncompleteRead(b'partial body')
+
+    def close(self):
+        pass
+
+
+def make_truncated_http_error_opener(status_code):
+    def opener(self, method, url, **kwargs):
+        raise HTTPError(url, status_code, 'error', {}, _TruncatedBody())
+
+    return opener
+
+
+def test_truncated_error_body_does_not_break_retry(collection_import):
+    # A retryable 502 whose error body cannot be read must still retry and
+    # surface the next attempt's response instead of raising IncompleteRead.
+    errors = []
+    calls = []
+
+    def error_callback(**kwargs):
+        errors.append(kwargs)
+        raise SystemExit(1)
+
+    def opener(self, method, url, **kwargs):
+        calls.append(url)
+        if len(calls) == 1:
+            raise HTTPError(url, 502, 'error', {}, _TruncatedBody())
+        raise HTTPError(url, 502, 'error', {}, BytesIO(json.dumps({'detail': 'still down'}).encode('utf-8')))
+
+    module = make_controller_module(
+        collection_import,
+        module_args={'aap_token': 'test-token', 'max_retries': 1, 'retry_backoff_factor': 0},
+        error_callback=error_callback,
+    )
+    with mock.patch('ansible.module_utils.urls.Request.open', new=opener):
+        with pytest.raises(SystemExit):
+            module.make_request('GET', 'projects')
+
+    assert len(calls) == 2
+    assert len(errors) == 1, errors
+    assert errors[0]['status_code'] == 502
+    assert errors[0]['json'] == {'detail': 'still down'}
+    assert 'after 1 retries' in errors[0]['msg']
+
+
+def test_truncated_error_body_still_returns_none_on_404(collection_import):
+    module = make_controller_module(collection_import)
+    with mock.patch('ansible.module_utils.urls.Request.open', new=make_truncated_http_error_opener(404)):
+        assert module.make_request('GET', 'projects/999', return_none_on_404=True) is None

@@ -650,7 +650,12 @@ class ControllerAPIModule(ControllerModule):
             except (HTTPError) as he:
                 # Read the error body once so every failure path below can
                 # surface the server's actual response (see issue #14375).
-                page_data = he.read()
+                # Reading is best-effort: a truncated or broken body must not
+                # raise out of this handler and bypass retry/404 recovery.
+                try:
+                    page_data = he.read()
+                except Exception:
+                    page_data = b''
                 raw = page_data.decode('utf-8', errors='replace') if isinstance(page_data, bytes) else str(page_data)
                 try:
                     exit_data = {'status_code': he.code, 'json': loads(raw)}
