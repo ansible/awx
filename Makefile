@@ -453,8 +453,11 @@ test_coverage:
 	  echo 'test-result-files=awxkit/report.xml,reports/junit.xml' >> "${GITHUB_OUTPUT}"; \
 	fi
 
+MIGRATION_TEST_SETTINGS ?= awx.main.tests.settings_for_test
+
+## Run the single migration journey without collecting the ordinary test suite.
 test_migrations:
-	PYTHONDONTWRITEBYTECODE=1 py.test -p no:cacheprovider --migrations -m migration_test --create-db $(PARALLEL_TESTS) $(COVERAGE_ARGS) $(TEST_DIRS)
+	PYTHONDONTWRITEBYTECODE=1 py.test -p no:cacheprovider --ds=$(MIGRATION_TEST_SETTINGS) --migrations -m migration_test --create-db -n 0 $(COVERAGE_ARGS) awx/main/tests/functional/test_migrations.py
 	@if [ "${GITHUB_ACTIONS}" = "true" ]; \
 	then \
 	  echo 'cov-report-files=reports/coverage.xml' >> "${GITHUB_OUTPUT}"; \
